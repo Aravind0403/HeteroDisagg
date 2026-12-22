@@ -142,26 +142,34 @@ HeteroDisagg follows a strict 5-stage empirical validation ladder on real physic
 
 | Stage | Hardware Testbed | Core Question / Focus | Key Empirical Result | Verified Artifact |
 |---|---|---|---|---|
-| **Step 0: Local Readiness** | Localhost (CPU) | Protocol validity & fail-closed gates | CPU end-to-end socket handoff; zero process/resource leakage | [`step0_local_readiness.json`](benchmarks/step0_local_readiness.json) |
-| **Step 1: Single GPU** | 1x NVIDIA RTX 4070 (Ada CC 8.9) | Wire codec correctness on silicon | Scaling, packing, and reconstruction verified without conflating wire codec with FP8 GEMM | [`step1_single_gpu_validation.json`](benchmarks/step1_single_gpu_validation.json) |
-| **Step 2: Two-GPU Handoff** | 2x NVIDIA RTX 4070 (`cuda:0` $\to$ `cuda:1`) | Physical multi-GPU process handoff | Null-cache ablation proves cache consumption; FP16 logit error = 0.0, FP8 cosine sim = 0.9994 | [`step2_two_gpu_handoff.json`](benchmarks/step2_two_gpu_handoff.json) |
-| **Step 3: Controlled Study** | 2x NVIDIA RTX 4070 (`cuda:0` $\to$ `cuda:1`) | Does compression reduce handoff latency, and does policy choose appropriately? | **Loopback:** FP16 wins (Policy 100% optimal). <br>**500 Mbps:** FP8 wins at $S=1024$ (**+25.73 ms speedup**, 1.104x). | [`step3_controlled_transfer_study.json`](benchmarks/step3_controlled_transfer_study.json) |
+| **Step 0: Local Readiness** | Localhost (CPU) | Protocol validity & fail-closed gates | CPU end-to-end socket handoff (`S=7`, `float32`); zero process/resource leakage; FP8 expands +14.7% vs FP16 on short prompts due to 16-token block padding | [`step0_local_readiness.json`](benchmarks/step0_local_readiness.json) |
+| **Step 1: Single GPU** | 1x NVIDIA GeForce RTX 4090 (Ada CC 8.9, 23.52 GB) | Wire codec correctness on silicon | `Qwen/Qwen2.5-0.5B-Instruct` (`S=11`, 4 decode steps): microbench codec `0.084–0.091 ms` (2.0× ratio); uncomp `2.55 ms` (`max_err=0.0`), FP8 `16.55 ms` (`cos=0.999688`) | [`step1_single_gpu_validation.json`](benchmarks/step1_single_gpu_validation.json) |
+| **Step 2: Two-GPU Handoff** | 2x NVIDIA GeForce RTX 4070 SUPER (`cuda:0` $\to$ `cuda:1`, non-P2P) | Physical multi-GPU process handoff | Null-cache ablation proves cache consumption; FP16 logit error = 0.0 (`7.62 ms`), FP8 cosine sim = 0.999414 (`18.34 ms`, `0.894×` expansion on short prompt) | [`step2_two_gpu_handoff.json`](benchmarks/step2_two_gpu_handoff.json) |
+| **Step 3: Controlled Study** | 2x NVIDIA GeForce RTX 4070 (`cuda:0` $\to$ `cuda:1`, non-P2P) | Does compression reduce handoff latency, and does policy choose appropriately? | `Qwen/Qwen2.5-0.5B-Instruct` only. **Loopback:** FP16 wins 5/5 (policy 5/5 optimal). **500 Mbps paced (`reps=2`):** FP8 wins only at $S=1024$ (**+25.73 ms**, 1.104×); **`policy_chose_appropriately_across_all_configs: false`** (wrong at $S=64, 256$); **`always_fp8` diverges at $S=64$ (`cos=0.5177`, `max_abs_logit_error=26.771`)** | [`step3_controlled_transfer_study.json`](benchmarks/step3_controlled_transfer_study.json) <br> [`step3_controlled_transfer_study_bandwidth_500mbps.json`](benchmarks/step3_controlled_transfer_study_bandwidth_500mbps.json) |
 | **Step 4A: Network Protocol & Failure Gates** | Localhost (CPU) | Decoupled endpoints, bounded monotonic TCP framing, two-phase validation ACK sequencing, dynamic dtypes (FP16/BF16/FP32) | 9/9 automated protocol tests pass; zero socket leakage; fail-closed rejection on checkpoint mismatch, truncated frames, server unavailable, and dtype mismatch | [`step4_producer_uncompressed.json`](benchmarks/step4_producer_uncompressed.json) <br> [`step4_consumer_uncompressed.json`](benchmarks/step4_consumer_uncompressed.json) |
-| **Step 4B: Cross-Machine Cloud Handoff** | 1x RTX 3090 (Ampere SM 8.6) $\to$ 1x RTX 4090 (Ada SM 8.9) across independent cloud hosts | Disaggregated cache handoff across disparate GPU microarchitectures and un-synchronized monotonic clocks | Null-cache negative control diverged; **100% free-running token match**; **99.999% cosine similarity**; bounded logit error (0.0439 $\le 0.05$); zero orphaned instances | [`step4b_producer_evidence.json`](benchmarks/step4b_producer_evidence.json) <br> [`step4b_consumer_evidence.json`](benchmarks/step4b_consumer_evidence.json) |
+| **Step 4B: Cross-Machine Cloud Handoff** | 1x RTX 3090 (Ampere SM 8.6) $\to$ 1x RTX 4090 (Ada SM 8.9) across independent cloud hosts via double-hop SSH tunnel | Disaggregated cache handoff across disparate GPU microarchitectures and un-synchronized monotonic clocks | Uncompressed **`float16`**, **`enable_fp8=false`**, **`tp=1→1`**, **`S=7`**, 4 decode steps: null-cache diverged; **100% free-running token match**; **99.999% cosine similarity**; bounded logit error (`0.0439 ≤ 0.05`); zero orphaned instances | [`step4b_producer_evidence.json`](benchmarks/step4b_producer_evidence.json) <br> [`step4b_consumer_evidence.json`](benchmarks/step4b_consumer_evidence.json) |
 
-### Step 3 Empirical Findings: Compression Crossover
+### Step 3 Empirical Findings: Compression Crossover & Observed Failures
 
-The Step 3 controlled transfer study evaluated `meta-llama/Meta-Llama-3-8B-Instruct` and `Qwen/Qwen2.5-0.5B-Instruct` cache transport across prompt sequence lengths $S \in [64, 128, 256, 512, 1024]$ on $2\times$ NVIDIA RTX 4070 GPUs under two interconnect regimes:
+The Step 3 controlled transfer study evaluated **`Qwen/Qwen2.5-0.5B-Instruct`** cache transport on **2× NVIDIA GeForce RTX 4070** GPUs (non-P2P, localhost TCP with CPU staging) under two interconnect regimes:
 
-#### 1. Unrestricted Localhost TCP Socket (Loopback)
+#### 1. Unrestricted Localhost TCP Socket (Loopback, `reps=3`, $S \in [64, 128, 256, 512, 1024]$)
 * **Transport Architecture:** Independent OS processes communicating over `127.0.0.1` TCP socket with host-memory staging.
-* **Result:** Uncompressed FP16 is strictly faster across all sequence lengths. Because loopback transfer is sub-10 ms, the ~60–83 ms CPU/GPU quantization and packing codec overhead cannot be amortized.
-* **Policy Verdict:** `AdaptiveCompressionPolicy` achieved **100% optimal selection**, selecting `uncompressed_fp16` across all sequence lengths and incurring 0 ms regret.
+* **Result:** Uncompressed FP16 is strictly faster across all five sequence lengths (`29.835–49.591 ms` vs `89.519–124.091 ms`, FP8 speedup `0.331×–0.405×`). Because loopback transfer is sub-50 ms, pure-PyTorch quantization/packing and metadata framing overhead cannot be amortized.
+* **Policy Verdict:** `AdaptiveCompressionPolicy` achieved **5/5 optimal selection** (`policy_chose_appropriately_across_all_configs: true`), selecting `uncompressed_fp16` across all sequence lengths.
+* **Numerical Failure Flag:** `always_fp8` **failed token match across all 3 repetitions at $S=64$** (`cosine_similarity = 0.5177`, `max_abs_logit_error = 26.771`); $S \in [128, 256, 512, 1024]$ matched tokens with cosine similarity `0.9990–0.9995`.
 
-#### 2. Calibrated Bandwidth Link (500 Mbps)
-* **Result:** Wire transmission time scales with raw payload size ($86.0\text{ KB}$ for $S=64$ up to $6.26\text{ MB}$ for $S=1024$).
-* **At $S=64$ and $S=256$:** Codec overhead outweighs small wire savings; uncompressed FP16 remains optimal.
-* **At $S=1024$ (The Crossover Frontier):** FP8 wire compression achieves an end-to-end handoff latency speedup of **$25.73\text{ ms}$** ($247.73\text{ ms}$ vs $273.46\text{ ms}$, **$1.104\times$ speedup**), demonstrating that physical compression delivers net latency savings whenever the interconnect bandwidth-delay product crosses the codec compute threshold.
+#### 2. Calibrated Bandwidth Link (500 Mbps Userspace `time.sleep` Chunk Pacing, `reps=2`, $S \in [64, 256, 1024]$)
+* **Exact Sweep Results:**
+
+| Target `S` | FP16 Wire / Median | FP8 Wire / Median | FP8 Ratio | FP8 Speedup | Adaptive Policy Pick | Optimal? | FP8 Tokens Match |
+|---|---|---|---|---|---|---|---|
+| `64` | `809,693 B` / `49.284 ms` | `431,932 B` / `109.740 ms` | `1.875×` | `0.449×` (+60.5 ms slower) | `block_fp8` (`106.461 ms`) | **No** | **No** (`cos=0.5177`, `max_err=26.771`) |
+| `256` | `3,133,456 B` / `98.510 ms` | `1,617,711 B` / `146.013 ms` | `1.937×` | `0.675×` (+47.5 ms slower) | `block_fp8` (`137.381 ms`) | **No** | Yes (`cos=0.9995`, `max_err=0.809`) |
+| `1024` | `12,415,653 B` / `273.465 ms` | `6,260,708 B` / `247.731 ms` | `1.983×` | **`1.104×`** (**−25.734 ms saved**) | `block_fp8` (`235.694 ms`) | Yes | Yes (`cos=0.9990`, `max_err=0.732`) |
+
+* **Policy Verdict:** The JSON records **`policy_chose_appropriately_across_all_configs: false`**. Because the analytical policy underestimated actual pure-PyTorch codec/staging overhead at 500 Mbps, it mis-selected `block_fp8` at $S=64$ and $S=256$, and only broke even/won at $S=1024$ (`−25.73 ms`, `1.104×`).
+* **Open Investigation Item:** The reproducible `always_fp8` token/logit divergence at $S=64$ (`cos=0.5177`, `max_abs_logit_error=26.771`) appears in both loopback and 500 Mbps Step 3 artifacts and has not yet been root-caused.
 
 ### Step 4 Empirical Findings: Cross-Node Network Handoff & Heterogeneous Microarchitectures
 
