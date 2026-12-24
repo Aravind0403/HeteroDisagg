@@ -51,11 +51,11 @@ class PolicyEvaluationResult:
 class AdaptiveCompressionPolicy:
     """
     Predictive policy for choosing between uncompressed FP16 and block-scaled FP8.
-    
-    Calibrated against CPU memory throughput and empirical codec speeds:
-    - Quantization rate: ~1.8 GB/s (FP32/FP16 -> FP8 with block scaling)
-    - Dequantization rate: ~3.5 GB/s (FP8 -> FP32/FP16)
-    - Framing overhead: ~776 bytes magic + ~35 KB JSON metadata headers
+
+    Default parameters reflect the analytical CPU projection baseline validated in
+    benchmarks/transfer_modes_benchmark.json. For Python/PyTorch TCP socket runs
+    where per-frame JSON/dispatch overhead dominates small payloads (e.g., Step 3),
+    use ``AdaptiveCompressionPolicy.from_step3_rtx4070_tcp_profile()``.
     """
 
     def __init__(
@@ -71,6 +71,25 @@ class AdaptiveCompressionPolicy:
         self.per_frame_dispatch_overhead = per_frame_dispatch_overhead_sec
         self.framing_overhead_per_frame = framing_overhead_bytes_per_frame
         self.min_saving_threshold_ms = min_saving_threshold_ms
+
+    @classmethod
+    def from_step3_rtx4070_tcp_profile(cls) -> "AdaptiveCompressionPolicy":
+        """
+        Profile calibrated to the Step 3 RTX 4070 host-staged TCP measurements
+        (Qwen2.5-0.5B-Instruct, 96 frames = 24 layers * 2 * prefill_tp=2).
+
+        Note: In-sample fit (~59.5 ms fixed per-frame Python/JSON/PyTorch dispatch
+        across 96 frames + ~1.4 GB/s encode / ~2.0 GB/s decode marginal throughput).
+        Matches 8/8 Step 3 scenarios (5 loopback + 3 @ 500 Mbps); must be re-validated
+        on held-out models and hardware before generalizing.
+        """
+        return cls(
+            encoding_throughput_bytes_per_sec=1.4e9,
+            decoding_throughput_bytes_per_sec=2.0e9,
+            per_frame_dispatch_overhead_sec=6.2e-4,
+            framing_overhead_bytes_per_frame=150,
+            min_saving_threshold_ms=0.05,
+        )
 
     def estimate_bytes(
         self,

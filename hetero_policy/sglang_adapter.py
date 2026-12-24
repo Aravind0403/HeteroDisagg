@@ -13,6 +13,9 @@ def generate_sglang_args(
     """
     Generate command-line arguments for launching a native SGLang server instance
     customized for the target node's hardware role.
+
+    Note: Emits per-role sizing flags only (not disaggregated PD transfer flags
+    such as --disaggregation-mode / --disaggregation-transfer-backend).
     """
     if plan.memory_status == "requires_fp8_weight_quantization":
         raise ValueError(

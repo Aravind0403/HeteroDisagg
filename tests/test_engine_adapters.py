@@ -34,10 +34,18 @@ def test_vllm_adapter_prefill_and_decode():
     decode_cmd = generate_vllm_command(plan, role="decode", port=8001)
     assert "--port 8001" in decode_cmd
 
-    # Config dict
+    # Config dict defaults kv_cache_dtype to "auto" (decoupled from wire quant)
     config = generate_vllm_config_dict(plan, role="prefill")
     assert config["role"] == "prefill"
     assert config["block_size"] == 16
+    assert config["kv_cache_dtype"] == "auto"
+
+    # Explicit kv_cache_dtype opt-in is passed through even when prefill_tp != decode_tp
+    assert "--kv-cache-dtype" not in prefill_args
+    opt_in_args = generate_vllm_args(plan, role="prefill", port=8000, kv_cache_dtype="fp8_e4m3")
+    assert "--kv-cache-dtype" in opt_in_args
+    assert opt_in_args[opt_in_args.index("--kv-cache-dtype") + 1] == "fp8_e4m3"
+    assert generate_vllm_config_dict(plan, role="decode", kv_cache_dtype="fp8_e4m3")["kv_cache_dtype"] == "fp8_e4m3"
 
 
 def test_sglang_adapter():

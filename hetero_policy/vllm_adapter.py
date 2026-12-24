@@ -9,10 +9,15 @@ def generate_vllm_args(
     role: str = "prefill",
     host: str = "0.0.0.0",
     port: int = 8000,
+    kv_cache_dtype: str = "auto",
 ) -> List[str]:
     """
     Generate command-line arguments for launching a native vLLM instance
     customized for the target node's hardware role.
+
+    Note: Emits per-role sizing flags only (not disaggregated KV-transfer connector
+    flags such as --kv-transfer-config). Engine KV cache storage dtype (`kv_cache_dtype`)
+    is kept independent of in-flight wire quantization and defaults to "auto".
     """
     if plan.memory_status == "requires_fp8_weight_quantization":
         raise ValueError(
@@ -47,9 +52,10 @@ def generate_vllm_args(
         "--gpu-memory-utilization", "0.90",
     ]
 
-    # If prefill_tp != decode_tp, configure FP8 wire KV cache
-    if plan.prefill_tp != plan.decode_tp:
-        args.extend(["--kv-cache-dtype", "fp8_e4m3"])
+    # Only set engine KV cache storage dtype when explicitly requested;
+    # asymmetric prefill_tp != decode_tp uses wire quantization, not engine storage dtype.
+    if kv_cache_dtype != "auto":
+        args.extend(["--kv-cache-dtype", kv_cache_dtype])
 
     return args
 
@@ -59,15 +65,17 @@ def generate_vllm_command(
     role: str = "prefill",
     host: str = "0.0.0.0",
     port: int = 8000,
+    kv_cache_dtype: str = "auto",
 ) -> str:
     """Format vLLM launch arguments as a runnable bash command string."""
-    args = generate_vllm_args(plan, role=role, host=host, port=port)
+    args = generate_vllm_args(plan, role=role, host=host, port=port, kv_cache_dtype=kv_cache_dtype)
     return " ".join(args)
 
 
 def generate_vllm_config_dict(
     plan: ClusterPlacementPlan,
     role: str = "prefill",
+    kv_cache_dtype: str = "auto",
 ) -> Dict[str, Any]:
     """Generate a structured JSON configuration dict for vLLM."""
     if plan.memory_status == "requires_fp8_weight_quantization":
@@ -93,7 +101,7 @@ def generate_vllm_config_dict(
         "enable_chunked_prefill": True,
         "block_size": 16,
         "gpu_memory_utilization": 0.90,
-        "kv_cache_dtype": "fp8_e4m3" if plan.prefill_tp != plan.decode_tp else "auto",
+        "kv_cache_dtype": kv_cache_dtype,
         "role": role_lower,
         "device_name": assignment.device_name,
     }

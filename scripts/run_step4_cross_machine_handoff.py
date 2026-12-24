@@ -94,7 +94,11 @@ def torch_dtype_to_str(d: torch.dtype) -> str:
 
 
 def get_git_metadata() -> Dict[str, Any]:
-    """Retrieves current git repository revision and working tree dirty status."""
+    """Retrieves current git repository revision and working tree dirty status.
+
+    Falls back to HETERODISAGG_GIT_* environment variables when executed on a
+    remote cloud node without a .git directory.
+    """
     try:
         commit_hash = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
@@ -113,8 +117,19 @@ def get_git_metadata() -> Dict[str, Any]:
             "branch": branch,
             "is_dirty": len(status_out) > 0,
             "commit_date": commit_date,
+            "source": "local_git",
         }
     except Exception as e:
+        env_commit = os.environ.get("HETERODISAGG_GIT_COMMIT", "").strip()
+        if env_commit:
+            env_dirty = os.environ.get("HETERODISAGG_GIT_DIRTY", "").strip().lower() in ("1", "true", "yes")
+            return {
+                "commit_hash": env_commit,
+                "branch": os.environ.get("HETERODISAGG_GIT_BRANCH", "unknown").strip() or "unknown",
+                "is_dirty": env_dirty,
+                "commit_date": os.environ.get("HETERODISAGG_GIT_DATE", "unknown").strip() or "unknown",
+                "source": "env_propagated",
+            }
         return {
             "commit_hash": "unknown",
             "branch": "unknown",

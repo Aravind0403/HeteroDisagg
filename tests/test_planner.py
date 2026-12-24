@@ -56,3 +56,20 @@ def test_qwen_gqa_divisibility():
     assert plan.num_kv_heads == 4
     assert 4 % plan.prefill_tp == 0
     assert 4 % plan.decode_tp == 0
+
+
+def test_decode_chunk_size_computed_from_decode_spec():
+    """Decode assignment must derive chunk sizing from the decode GPU, not copy prefill."""
+    from hetero_prof.roofline import recommend_chunk_size
+
+    _, inventory = load_cluster_inventory("l40s_and_3090.json")
+    model = POPULAR_MODELS["llama-3-8b"]
+    plan = plan_cluster_placement(inventory, model)
+
+    l40s = next(i.spec for i in inventory if "L40S" in i.spec.device_name)
+    rtx3090 = next(i.spec for i in inventory if "3090" in i.spec.device_name)
+    expected_prefill = recommend_chunk_size(l40s, hidden_size=model.hidden_size, num_layers=model.num_layers, dtype="fp16")
+    expected_decode = recommend_chunk_size(rtx3090, hidden_size=model.hidden_size, num_layers=model.num_layers, dtype="fp16")
+
+    assert plan.prefill_assignment.optimal_chunk_size_tokens == expected_prefill.recommended_chunk_size_tokens
+    assert plan.decode_assignment.optimal_chunk_size_tokens == expected_decode.recommended_chunk_size_tokens

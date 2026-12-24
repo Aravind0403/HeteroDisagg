@@ -37,9 +37,12 @@ To satisfy staff-level systems scrutiny and upstream RFC review standards, our b
 
 ---
 
-## 2. Quality Guardrail: Perplexity & Attention Degradation
+## 2. Quality Guardrail: Synthetic Attention Smoke Test vs. Real-Model FP8 Eval
 
-Evaluated using `scripts/eval_perplexity.py` comparing uncompressed FP16 KV cache against HeteroDisagg FP8 block-quantized KV cache (Llama-3-8B architecture, 32 Query Heads, 8 KV Heads, GQA 4:1):
+> [!WARNING]
+> The table below is from [`scripts/eval_perplexity.py`](scripts/eval_perplexity.py), which evaluates **synthetic random (`torch.randn`) Q/K/V tensors** — not real LLM activations or real token perplexity. For real-model FP8 quality evidence (currently on `Qwen/Qwen2.5-0.5B-Instruct`), see [`benchmarks/fp8_real_model_quality.json`](benchmarks/fp8_real_model_quality.json) and [`benchmarks/expanded_fp8_quality.json`](benchmarks/expanded_fp8_quality.json) (multi-context continuation avg $\Delta\text{NLL} = -0.001$, top-1 agreement `95.2%`, cosine similarity `0.99912`).
+
+Evaluated using `scripts/eval_perplexity.py` comparing synthetic uncompressed FP16 KV tensors against FP8 block-quantized KV tensors (Llama-3-8B head geometry, 32 Query Heads, 8 KV Heads, GQA 4:1):
 
 | Sequence Length | Output Cosine Similarity | Attention Prob MAE | KL Divergence | FP16 Loss | FP8 Loss | $\Delta$ Perplexity | RFC Quality Status |
 |---|---|---|---|---|---|---|---|
@@ -59,7 +62,7 @@ Evaluated using `scripts/eval_perplexity.py` comparing uncompressed FP16 KV cach
 
 Benchmarks were captured on live silicon rented via Vast.ai (Datacenter Host ID `399360`, California, US):
 * **Prefill Node (Machine `148097`):** 1x NVIDIA A100-SXM4-40GB (Ampere CC 8.0, 108 SMs, 312.0 TFLOPS FP16, 1,555 GB/s HBM2, PCIe 4.0, AMD EPYC 7K62 24 vCPUs) — **$0.4889 / hr**
-* **Decode Node (Machine `135788`):** 1x NVIDIA GeForce RTX 3090-24GB (Ampere CC 8.6, 82 SMs, 142.0 TFLOPS FP16, 936 GB/s GDDR6X, PCIe 3.0, Intel Xeon E5-2673 v4 10 vCPUs) — **$0.1822 / hr**
+* **Decode Node (Machine `135788`):** 1x NVIDIA GeForce RTX 3090-24GB (Ampere CC 8.6, 82 SMs, 71.2 TFLOPS FP16 TC w/ FP32 acc [142.0 TFLOPS FP16 acc], 936 GB/s GDDR6X, PCIe 3.0, Intel Xeon E5-2673 v4 10 vCPUs) — **$0.1822 / hr**
 * **Total Heterogeneous Pair Cost:** **$0.6711 / hr**
 * **Workload Dimensions:** `meta-llama/Meta-Llama-3-8B-Instruct` (32 layers, 8 KV heads, $d_{\text{head}}=128$), Prompt Length = 1,024 tokens, Decode Length = 128 tokens.
 
@@ -210,8 +213,8 @@ To replace synthetic projections with verified end-to-end multi-process executio
 | **Step 0: Local Readiness** | Localhost (CPU) | Exact byte accounting & process cleanup | CPU socket handoff; zero resource/file leaks; fail-closed gates | [`step0_local_readiness.json`](benchmarks/step0_local_readiness.json) |
 | **Step 1: Single-GPU Silicon Smoke** | 1x NVIDIA RTX 4070 (Ada CC 8.9) | Wire codec on silicon | FP8 scale packing & unpacking verified on GPU | [`step1_single_gpu_validation.json`](benchmarks/step1_single_gpu_validation.json) |
 | **Step 2: Two-GPU Same-Host Handoff** | 2x NVIDIA RTX 4070 (`cuda:0` $\to$ `cuda:1`) | Physical multi-GPU process handoff | Null-cache ablation proves cache consumption; FP16 error = 0.0 | [`step2_two_gpu_handoff.json`](benchmarks/step2_two_gpu_handoff.json) |
-| **Step 3: Controlled Transfer Study** | 2x NVIDIA RTX 4070 (`cuda:0` $\to$ `cuda:1`) | Interconnect latency crossover | Loopback: FP16 wins (0 ms regret). <br>500 Mbps: FP8 wins at $S=1024$ (+25.73 ms speedup). | [`step3_controlled_transfer_study.json`](benchmarks/step3_controlled_transfer_study.json) |
+| **Step 3: Controlled Transfer Study** | 2x NVIDIA RTX 4070 (`cuda:0` $\to$ `cuda:1`) | Interconnect latency crossover | Loopback: FP16 wins (default policy 5/5 optimal). <br>500 Mbps (emulated): FP8 wins at $S=1024$ (+25.73 ms, 1.104x); default policy 1/3 optimal (in-sample calibrated profile 8/8). Known anomaly: `S=64` FP8 `tokens_match=false` (`cos=0.5177`, free-running comparison). | [`step3_controlled_transfer_study.json`](benchmarks/step3_controlled_transfer_study.json) <br> [`step3_controlled_transfer_study_bandwidth_500mbps.json`](benchmarks/step3_controlled_transfer_study_bandwidth_500mbps.json) |
 | **Step 4A: Network Protocol & Failure Gates** | Localhost (CPU) | Bounded TCP framing & fail-closed gates | 9/9 automated tests pass; fail-closed on checkpoint/dtype mismatches | [`step4_producer_uncompressed.json`](benchmarks/step4_producer_uncompressed.json) <br> [`step4_consumer_uncompressed.json`](benchmarks/step4_consumer_uncompressed.json) |
-| **Step 4B: Cross-Machine Cloud Handoff** | 1x RTX 3090 (Ampere SM 8.6) $\to$ 1x RTX 4090 (Ada SM 8.9) | Cross-node disaggregated serving | Null-cache diverged; 100% token match; 99.999% cosine similarity; 0 orphaned instances | [`step4b_producer_evidence.json`](benchmarks/step4b_producer_evidence.json) <br> [`step4b_consumer_evidence.json`](benchmarks/step4b_consumer_evidence.json) |
+| **Step 4B: Cross-Machine Cloud Handoff** | 1x RTX 3090 (Ampere SM 8.6) $\to$ 1x RTX 4090 (Ada SM 8.9) | Cross-node uncompressed FP16 handoff (`tp=1 -> tp=1`, 7-token prompt, SSH tunnel) | Null-cache diverged; 100% token match; 99.999% cosine similarity; 0 orphaned instances (feasibility check only; checked-in artifact predates `HETERODISAGG_GIT_*` provenance) | [`step4b_producer_evidence.json`](benchmarks/step4b_producer_evidence.json) <br> [`step4b_consumer_evidence.json`](benchmarks/step4b_consumer_evidence.json) |
 
 

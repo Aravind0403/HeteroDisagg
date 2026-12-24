@@ -161,3 +161,42 @@ def test_policy_against_projected_benchmark_outcomes(policy):
     max_case_regret = max(per_case_regrets)
     assert round(mean_case_regret, 4) == 0.0488, f"Mean per-case regret was {mean_case_regret:.4f}%, expected 0.0488%"
     assert round(max_case_regret, 3) == 1.147, f"Max single-case regret was {max_case_regret:.4f}%, expected 1.147%"
+
+
+def test_step3_calibrated_profile_matches_all_scenarios():
+    """
+    Verifies the Step 3 RTX 4070 TCP calibrated profile matches all 8 measured
+    scenarios (5 loopback + 3 @ 500 Mbps) across the Step 3 artifacts.
+    Note: In-sample calibration check; not a held-out generalization test.
+    """
+    import json
+    from pathlib import Path
+
+    cal_policy = AdaptiveCompressionPolicy.from_step3_rtx4070_tcp_profile()
+    cases = [
+        (Path("benchmarks/step3_controlled_transfer_study.json"), 10.0 * 1024 ** 3),
+        (Path("benchmarks/step3_controlled_transfer_study_bandwidth_500mbps.json"), 500e6 / 8.0),
+    ]
+
+    total = 0
+    matched = 0
+    for path, bw in cases:
+        assert path.exists(), f"Missing Step 3 artifact: {path}"
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for r in data["sweep_results"]:
+            ev = cal_policy.evaluate(
+                seq_len=r["measured_prompt_tokens"],
+                num_layers=24,
+                num_kv_heads=2,
+                head_dim=64,
+                link_bandwidth_bytes_per_sec=bw,
+                block_size_tokens=16,
+                prefill_tp=2,
+            )
+            total += 1
+            if ev.selected_mode.value == r["empirical_tradeoff"]["empirical_best_mode"]:
+                matched += 1
+
+    assert total == 8
+    assert matched == 8, f"Expected 8/8 matches for Step 3 calibrated profile, got {matched}/{total}"

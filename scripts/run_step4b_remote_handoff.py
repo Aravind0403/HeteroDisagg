@@ -21,6 +21,7 @@ import json
 import time
 import socket
 import select
+import shlex
 import signal
 import shutil
 import subprocess
@@ -51,6 +52,33 @@ def run_cmd(cmd: List[str], timeout: float = 60.0) -> Tuple[int, str, str]:
         return -1, "", f"Command timed out after {timeout}s: {' '.join(cmd)}"
     except Exception as e:
         return -1, "", str(e)
+
+
+def get_local_git_env_prefix() -> str:
+    """Builds shell env-var prefix to propagate local git provenance to remote nodes."""
+    try:
+        commit_hash = subprocess.check_output(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
+        ).decode("utf-8").strip()
+        branch = subprocess.check_output(
+            ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"], stderr=subprocess.DEVNULL
+        ).decode("utf-8").strip()
+        status_out = subprocess.check_output(
+            ["git", "-C", str(repo_root), "status", "--porcelain", "--", ":(exclude)benchmarks*"],
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8").strip()
+        commit_date = subprocess.check_output(
+            ["git", "-C", str(repo_root), "show", "-s", "--format=%cI", "HEAD"], stderr=subprocess.DEVNULL
+        ).decode("utf-8").strip()
+        is_dirty = "true" if status_out else "false"
+        return (
+            f"HETERODISAGG_GIT_COMMIT={shlex.quote(commit_hash)} "
+            f"HETERODISAGG_GIT_BRANCH={shlex.quote(branch)} "
+            f"HETERODISAGG_GIT_DIRTY={shlex.quote(is_dirty)} "
+            f"HETERODISAGG_GIT_DATE={shlex.quote(commit_date)} "
+        )
+    except Exception:
+        return ""
 
 
 def run_ssh(host: str, port: int, command: str, timeout: float = 60.0) -> Tuple[int, str, str]:
@@ -333,9 +361,11 @@ def run_remote_step4b(
         t1_proc, t2_proc = start_ssh_tunnel(consumer_ssh=c_ssh, producer_ssh=p_ssh, bridge_port=50051)
 
         # Consumer Command
+        git_env_prefix = get_local_git_env_prefix()
         fp8_flag = "--enable-fp8" if enable_fp8 else ""
         consumer_remote_out = "/workspace/step4b_consumer_evidence.json"
         consumer_cmd = (
+            f"{git_env_prefix}"
             f"python3 /workspace/HeteroDisagg/scripts/run_step4_cross_machine_handoff.py consumer "
             f"--bind-host 127.0.0.1 "
             f"--bind-port 50051 "
@@ -350,6 +380,7 @@ def run_remote_step4b(
         # Producer Command
         producer_remote_out = "/workspace/step4b_producer_evidence.json"
         producer_cmd = (
+            f"{git_env_prefix}"
             f"python3 /workspace/HeteroDisagg/scripts/run_step4_cross_machine_handoff.py producer "
             f"--dest-host 127.0.0.1 "
             f"--dest-port 50051 "

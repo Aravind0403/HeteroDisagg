@@ -30,7 +30,10 @@ inflection_point = (peak_tflops * 1000) / memory_bandwidth_gb_s
 * If a workload's **arithmetic intensity** (FLOPs executed divided by Bytes accessed) is **below** the inflection point, the kernel is **memory-bandwidth-bound**.
 * If a workload's arithmetic intensity is **above** the inflection point, the kernel is **compute-bound**.
 
-### 2. Hardware Inflection Points of Target Accelerators (FP16/BF16)
+### 2. Hardware Inflection Points of Target Accelerators (FP16 TC w/ FP32 Accumulate)
+
+> [!NOTE]
+> All peak FP16 Tensor Core figures below use the **dense, non-sparse, FP32-accumulate** convention so consumer GPUs (RTX 3090/4090, which run FP16-accumulate at 2× the FP32-accumulate rate) are compared apples-to-apples against datacenter GPUs (H100, A100, L40S, A10G).
 
 | Accelerator | VRAM Capacity | Memory Bandwidth | Peak FP16 Compute | Roofline Inflection Point | Classification |
 |---|---|---|---|---|---|

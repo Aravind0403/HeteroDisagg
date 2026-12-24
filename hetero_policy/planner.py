@@ -154,9 +154,15 @@ def plan_cluster_placement(
     else:
         memory_status = "feasible_fp16"
 
-    # Derive optimal chunk size for the prefill accelerator
-    chunk_rec = recommend_chunk_size(
+    # Derive optimal chunk sizes independently for prefill and decode accelerators
+    prefill_chunk_rec = recommend_chunk_size(
         prefill_item.spec,
+        hidden_size=model.hidden_size,
+        num_layers=model.num_layers,
+        dtype="fp16",
+    )
+    decode_chunk_rec = recommend_chunk_size(
+        decode_item.spec,
         hidden_size=model.hidden_size,
         num_layers=model.num_layers,
         dtype="fp16",
@@ -171,7 +177,7 @@ def plan_cluster_placement(
         device_name=prefill_item.spec.device_name,
         num_gpus=prefill_item.count,
         tp_degree=prefill_tp,
-        optimal_chunk_size_tokens=chunk_rec.recommended_chunk_size_tokens,
+        optimal_chunk_size_tokens=prefill_chunk_rec.recommended_chunk_size_tokens,
         hourly_cost_usd=round(prefill_hourly_cost, 2),
     )
 
@@ -180,7 +186,7 @@ def plan_cluster_placement(
         device_name=decode_item.spec.device_name,
         num_gpus=decode_item.count,
         tp_degree=decode_tp,
-        optimal_chunk_size_tokens=chunk_rec.recommended_chunk_size_tokens,
+        optimal_chunk_size_tokens=decode_chunk_rec.recommended_chunk_size_tokens,
         hourly_cost_usd=round(decode_hourly_cost, 2),
     )
 
@@ -192,10 +198,11 @@ def plan_cluster_placement(
 
     rationale = (
         f"Assigned {prefill_item.count}x {prefill_item.spec.device_name} to Prefill (prefill_tp={prefill_tp}) "
-        f"yielding {prefill_item.compute_efficiency_tflops_per_dollar:.1f} TFLOPS/$ for compute-heavy prompt encoding. "
+        f"yielding {prefill_item.compute_efficiency_tflops_per_dollar:.1f} TFLOPS/$ for compute-heavy prompt encoding "
+        f"(chunk size {prefill_chunk_rec.recommended_chunk_size_tokens} tokens). "
         f"Assigned {decode_item.count}x {decode_item.spec.device_name} to Decode (decode_tp={decode_tp}) "
-        f"yielding {decode_item.bandwidth_efficiency_gb_s_per_dollar:.1f} GB/s/$ for memory-bound token generation. "
-        f"Hardware-derived chunk size set to {chunk_rec.recommended_chunk_size_tokens} tokens.{quant_note}"
+        f"yielding {decode_item.bandwidth_efficiency_gb_s_per_dollar:.1f} GB/s/$ for memory-bound token generation "
+        f"(chunk size {decode_chunk_rec.recommended_chunk_size_tokens} tokens).{quant_note}"
     )
 
     return ClusterPlacementPlan(
