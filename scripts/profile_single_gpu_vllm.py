@@ -515,6 +515,8 @@ async def run_profile(args: argparse.Namespace) -> Dict[str, Any]:
             "model_geom": model_geom,
             "gpu_memory_utilization": args.gpu_memory_utilization,
             "max_model_len": args.max_model_len,
+            "include_8192": args.include_8192,
+            "vllm_image": os.environ.get("HETERODISAGG_VLLM_IMAGE", "unknown"),
             "prefix_caching": False,
             "quick": args.quick,
         },

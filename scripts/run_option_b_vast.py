@@ -115,6 +115,8 @@ def find_best_offer(
     min_disk: int = 60,
     min_vram_gb: int = 20,
     prefer_us: bool = False,
+    min_cuda: float = 12.4,
+    offer_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     # Note: Vast.ai query filter gpu_ram is in GB, while returned JSON gpu_ram is in MB.
     query = (
@@ -130,9 +132,17 @@ def find_best_offer(
         and o.get("dph_total", 999.0) <= max_price
         and o.get("reliability", 0.0) >= 0.97
         and o.get("gpu_ram", 0) >= min_vram_gb * 1000
+        and (o.get("cuda_max_good") or 0.0) >= min_cuda
     ]
     if not offers:
-        raise RuntimeError(f"No offers found for {gpu_name} <= ${max_price:.3f}/hr (disk>={min_disk}GB, vram>={min_vram_gb}GB)")
+        raise RuntimeError(
+            f"No offers found for {gpu_name} <= ${max_price:.3f}/hr "
+            f"(disk>={min_disk}GB, vram>={min_vram_gb}GB, cuda>={min_cuda})"
+        )
+    if offer_id is not None:
+        for o in offers:
+            if o.get("id") == offer_id:
+                return o
     # Avoid mainland CN to prevent Docker Hub / HuggingFace pull stalls
     non_cn = [o for o in offers if "CN" not in (o.get("geolocation") or "") and "China" not in (o.get("geolocation") or "")]
     if non_cn:
@@ -220,6 +230,8 @@ def run_gpu_profile(args: argparse.Namespace) -> None:
         min_disk=args.disk_gb,
         min_vram_gb=args.min_vram_gb,
         prefer_us=args.prefer_us,
+        min_cuda=args.min_cuda,
+        offer_id=args.offer_id,
     )
     dph = float(offer["dph_total"])
     print(
@@ -253,13 +265,17 @@ def run_gpu_profile(args: argparse.Namespace) -> None:
         if rc != 0:
             raise RuntimeError(f"scp upload failed: {err}")
 
-        # Verify vLLM & deps exist (install aiohttp/numpy/transformers if absent)
+        # Verify vLLM, CUDA arch compatibility (catches missing sm_120 immediately), and deps
         setup_cmd = (
-            "python3 -c 'import vllm; print(\"vllm:\", vllm.__version__)' && "
+            "python3 -c 'import torch, vllm; "
+            "print(\"torch:\", torch.__version__, \"cuda:\", torch.version.cuda, \"archs:\", torch.cuda.get_arch_list()); "
+            "print(\"cap:\", torch.cuda.get_device_capability(0), \"vllm:\", vllm.__version__); "
+            "x = torch.randn(256, 256, device=\"cuda\", dtype=torch.bfloat16); _ = (x @ x).sum().item(); "
+            "print(\"CUDA_MATMUL_OK\")' && "
             "(python3 -c 'import aiohttp, numpy, transformers' || "
             "pip install -q aiohttp numpy transformers)"
         )
-        print(f"[SETUP {args.label}] Checking vLLM & deps...", flush=True)
+        print(f"[SETUP {args.label}] Checking vLLM, CUDA arch & deps...", flush=True)
         rc, out, err = run_ssh(host, port, setup_cmd, timeout=180.0)
         if rc != 0:
             # Fallback if image doesn't have vLLM preinstalled
@@ -268,18 +284,20 @@ def run_gpu_profile(args: argparse.Namespace) -> None:
 
         # Run profiler
         quick_flag = "--quick" if args.quick else ""
+        incl_8192_flag = "--include-8192" if args.include_8192 else ""
+        img_env = f"HETERODISAGG_VLLM_IMAGE={shlex.quote(args.image)} "
         git_env = get_local_git_env_prefix()
         remote_json = f"/workspace/out/{out_path.name}"
         remote_log = f"/workspace/out/{log_out_path.name}"
         prof_cmd = (
-            f"{git_env} python3 -u /workspace/profile_single_gpu_vllm.py "
+            f"{git_env}{img_env} python3 -u /workspace/profile_single_gpu_vllm.py "
             f"--gpu-label {shlex.quote(args.label)} "
             f"--cost-per-hour {dph:.6f} "
             f"--model {shlex.quote(args.model)} "
             f"--dtype {shlex.quote(args.dtype)} "
             f"--gpu-memory-utilization {args.gpu_memory_utilization} "
             f"--max-model-len {args.max_model_len} "
-            f"{quick_flag} "
+            f"{quick_flag} {incl_8192_flag} "
             f"--output {shlex.quote(remote_json)}"
         )
         print(f"[RUN {args.label}] Running profiler (timeout={args.run_timeout_s}s)...", flush=True)
@@ -321,6 +339,9 @@ def main() -> None:
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--max-model-len", type=int, default=8192)
+    parser.add_argument("--include-8192", action="store_true")
+    parser.add_argument("--min-cuda", type=float, default=12.4)
+    parser.add_argument("--offer-id", type=int, default=None)
     parser.add_argument("--prefer-us", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
