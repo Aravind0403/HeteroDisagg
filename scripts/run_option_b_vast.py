@@ -53,27 +53,44 @@ def run_ssh(host: str, port: int, cmd: str, timeout: float = 60.0) -> Tuple[int,
 
 
 def run_scp_to(host: str, port: int, local_path: Path, remote_path: str, timeout: float = 60.0) -> Tuple[int, str, str]:
-    return run_cmd([
-        "scp", "-i", SSH_KEY_PATH,
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=15",
-        "-P", str(port),
-        str(local_path),
-        f"root@{host}:{remote_path}",
-    ], timeout=timeout)
+    """Uploads file over plain SSH stdin (avoids SFTP subsystem failures on Vast proxies)."""
+    data = local_path.read_bytes()
+    try:
+        p = subprocess.run([
+            "ssh", "-i", SSH_KEY_PATH,
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ConnectTimeout=15",
+            "-p", str(port),
+            f"root@{host}",
+            f"cat > {shlex.quote(remote_path)}",
+        ], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", errors="ignore"), p.stderr.decode("utf-8", errors="ignore")
+    except subprocess.TimeoutExpired:
+        return -1, "", f"upload timeout after {timeout}s"
+    except Exception as e:
+        return -1, "", str(e)
 
 
 def run_scp_from(host: str, port: int, remote_path: str, local_path: Path, timeout: float = 60.0) -> Tuple[int, str, str]:
-    return run_cmd([
-        "scp", "-i", SSH_KEY_PATH,
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=15",
-        "-P", str(port),
-        f"root@{host}:{remote_path}",
-        str(local_path),
-    ], timeout=timeout)
+    """Downloads file over plain SSH stdout (avoids SFTP subsystem failures on Vast proxies)."""
+    try:
+        p = subprocess.run([
+            "ssh", "-i", SSH_KEY_PATH,
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ConnectTimeout=15",
+            "-p", str(port),
+            f"root@{host}",
+            f"cat {shlex.quote(remote_path)}",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        if p.returncode == 0:
+            local_path.write_bytes(p.stdout)
+        return p.returncode, "", p.stderr.decode("utf-8", errors="ignore")
+    except subprocess.TimeoutExpired:
+        return -1, "", f"download timeout after {timeout}s"
+    except Exception as e:
+        return -1, "", str(e)
 
 
 def get_local_git_env_prefix() -> str:
@@ -151,11 +168,21 @@ def create_instance(offer_id: int, label: str, image: str, disk_gb: int) -> int:
 
 def destroy_instance(instance_id: int) -> bool:
     for attempt in range(3):
-        rc, out, err = run_cmd(["vastai", "destroy", "instance", str(instance_id)], timeout=30.0)
-        if rc == 0:
-            print(f"[CLEANUP] Destroyed instance {instance_id}: {out.strip()}", flush=True)
-            return True
-        print(f"[CLEANUP WARN] Attempt {attempt+1} destroying {instance_id} failed: {err or out}", flush=True)
+        try:
+            p = subprocess.run(
+                ["vastai", "destroy", "instance", str(instance_id)],
+                input="y\n",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30.0,
+            )
+            if p.returncode == 0:
+                print(f"[CLEANUP] Destroyed instance {instance_id}: {p.stdout.strip()}", flush=True)
+                return True
+            print(f"[CLEANUP WARN] Attempt {attempt+1} destroying {instance_id} failed: {p.stderr or p.stdout}", flush=True)
+        except subprocess.TimeoutExpired:
+            print(f"[CLEANUP WARN] Attempt {attempt+1} destroying {instance_id} timed out", flush=True)
         time.sleep(2.0)
     return False
 

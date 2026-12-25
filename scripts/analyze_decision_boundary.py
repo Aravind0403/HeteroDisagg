@@ -58,6 +58,7 @@ def render_heatmap(
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    plt.rcParams["text.parse_math"] = False
     from matplotlib.colors import ListedColormap
     import matplotlib.patches as mpatches
     import numpy as np
@@ -101,6 +102,22 @@ def render_heatmap(
     plt.close(fig)
 
 
+def apply_decode_rate_mode(profile: GPUProfile, mode: str) -> GPUProfile:
+    """Adjust Phase 2 decode throughput when prefill was included in closed-loop timing."""
+    if mode == "raw":
+        return profile
+    updated = []
+    for d in profile.decode_curve:
+        if mode == "pure_p95" and d.tpot_p95_ms > 0:
+            rate = (d.concurrency * 1000.0) / d.tpot_p95_ms
+        elif mode == "pure_p50" and d.tpot_p50_ms > 0:
+            rate = (d.concurrency * 1000.0) / d.tpot_p50_ms
+        else:
+            rate = d.decode_tok_per_s
+        updated.append(d.model_copy(update={"decode_tok_per_s": rate}))
+    return profile.model_copy(update={"decode_curve": updated})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyze Option B goodput/$ decision boundary")
     parser.add_argument("--gpu-a", required=True, help="Path to GPU A profile JSON")
@@ -120,13 +137,15 @@ def main() -> None:
     parser.add_argument("--codec-overhead-ms", type=float, default=0.0)
     parser.add_argument("--fixed-overhead-ms", type=float, default=1.0)
     parser.add_argument("--ratio-mode", default="continuous", choices=["continuous", "discrete"])
+    parser.add_argument("--decode-rate-mode", default="pure_p95", choices=["raw", "pure_p95", "pure_p50"],
+                        help="Use prefill-free c/tpot_p95 (recommended for --quick output_len=64) or raw")
     parser.add_argument("--no-link-cap", action="store_true")
     parser.add_argument("--output-json", required=True)
     parser.add_argument("--output-plot", default=None)
     args = parser.parse_args()
 
-    gpu_a = GPUProfile.from_json(args.gpu_a)
-    gpu_b = GPUProfile.from_json(args.gpu_b)
+    gpu_a = apply_decode_rate_mode(GPUProfile.from_json(args.gpu_a), args.decode_rate_mode)
+    gpu_b = apply_decode_rate_mode(GPUProfile.from_json(args.gpu_b), args.decode_rate_mode)
     if args.cost_a is not None:
         gpu_a = gpu_a.with_cost(args.cost_a)
     if args.cost_b is not None:
@@ -203,6 +222,7 @@ def main() -> None:
         "compression_ratio": args.compression_ratio,
         "codec_overhead_ms": args.codec_overhead_ms,
         "ratio_mode": args.ratio_mode,
+        "decode_rate_mode": args.decode_rate_mode,
         "workloads": workloads,
         "bandwidths_gbps": bws,
         "grid": [[pt.model_dump() for pt in row] for row in grid],
