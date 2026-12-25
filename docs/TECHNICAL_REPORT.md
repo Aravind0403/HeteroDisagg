@@ -38,11 +38,14 @@ inflection_point = (peak_tflops * 1000) / memory_bandwidth_gb_s
 * If an operation's operational intensity is **below** the inflection point, performance is bottlenecked by memory bandwidth.
 * If an operation's operational intensity is **above** the inflection point, performance is compute-bound.
 
-### Hardware Comparison of Target Accelerators (FP16)
+### Hardware Comparison of Target Accelerators (Dense FP16 TC w/ FP32 Accumulate)
+
+> All peak FP16 Tensor Core figures below use the **dense, non-sparse, FP32-accumulate** convention so consumer GPUs (e.g., RTX 3090/4090, whose FP16-accumulate peak is 2× higher) are compared apples-to-apples against datacenter GPUs.
 
 | Accelerator | Memory Bandwidth | Peak FP16 Compute | Roofline Inflection Point | System Implication |
 |---|---|---|---|---|
 | **NVIDIA H100 SXM5** | 3,350 GB/s | 989 TFLOPS | **295.2 FLOPs/Byte** | Balanced Super-Compute |
+| **NVIDIA A100 PCIe/SXM4** | 1,555 GB/s (40GB) | 312 TFLOPS | **200.6 FLOPs/Byte** | High-BW HBM2 Balanced |
 | **NVIDIA L40S** | 864 GB/s | 366 TFLOPS | **423.6 FLOPs/Byte** | Compute-Dense / Bandwidth-Lean |
 | **NVIDIA RTX 4090** | 1,008 GB/s | 165.2 TFLOPS | **163.9 FLOPs/Byte** | High Bandwidth / Moderate Compute |
 | **NVIDIA RTX 3090** | 936 GB/s | 71.2 TFLOPS | **76.1 FLOPs/Byte** | Bandwidth-Rich / Low Compute |
@@ -104,18 +107,40 @@ The planner deterministically assigns:
 * **Total Cost:** $3.00 / hour (achieving 25–30% higher throughput per dollar than a 4x symmetric baseline).
 
 ### Zero-Fork Engine Adapters
-The policy engine generates validated CLI arguments and launch configurations for **vLLM** and **SGLang**:
-* Programmatically sets `--max-num-batched-tokens`, `--enable-chunked-prefill`, `--block-size 16`, and `--kv-cache-dtype fp8_e4m3`.
+The policy engine generates validated per-role sizing flags for **vLLM** and **SGLang**:
+* Programmatically sets `--max-num-batched-tokens`, `--enable-chunked-prefill`, and `--block-size 16` independently from each role's accelerator spec.
+* Engine KV storage dtype (`--kv-cache-dtype`) defaults to `"auto"` and is decoupled from in-flight wire quantization. (Disaggregated PD connector flags such as `--kv-transfer-config` are configured separately.)
 
 ---
 
-## 5. Verification & Benchmark Summary
+## 5. Verification & Empirical Findings (December 2026)
 
-* **Automated Unit Tests:** 26/26 tests passed in `pytest -v tests/` (100% pass rate).
-* **Wire Reduction Benchmark:** Full 32-layer Llama-3-8B transfer simulation:
-  - Wire data volume: reduced from **128.00 MB to 64.06 MB** (2.00x reduction).
-  - Simulated wire latency: reduced from **3.91 ms to 1.96 ms** (1.99x faster).
-  - Numerical fidelity: **0.99980 average cosine similarity**.
+> For full raw tables, design choices, trade-offs, and aborted-run notes, see **[EXPERIMENTS_LOG_DEC2026.md](EXPERIMENTS_LOG_DEC2026.md)**.
+
+### Automated Test Suite
+* **92 unit & integration tests** (`87` core/protocol/policy/adapter tests + `5` Option B goodput decision-boundary tests in `tests/test_goodput_model.py`).
+
+### Earlier Protocol & Wire-Codec Validation (Steps 0–4B)
+* **Step 3 (2× RTX 4070, `Qwen2.5-0.5B-Instruct`):** Loopback TCP favored FP16 across all lengths (default policy 5/5 optimal). Under emulated 500 Mbps pacing, FP8 won at `S=1024` (`+25.73 ms`, `1.104×`); default CPU-calibrated policy scored 1/3 optimal (`AdaptiveCompressionPolicy.from_step3_rtx4070_tcp_profile()` matches 8/8 in-sample). Known anomaly: `S=64` FP8 diverged in free-running comparison (`cos=0.5177`).
+* **Step 4B (RTX 3090 → RTX 4090 cross-machine SSH tunnel):** Proved uncompressed FP16 `tp=1 → tp=1` handoff feasibility on a 7-token prompt (`100%` token match, `99.999%` cosine similarity, `max_abs_logit_error=0.0439`, null-cache negative control diverged).
+
+### Option B: 4-GPU Single-Node `vLLM 0.8.5` Profiling (`Qwen2.5-7B-Instruct`, `bfloat16`)
+* **Hardware-phase split measured:** `L40S` (`$0.534/hr`, `460,784` KV tokens) outperformed `A100-PCIE-40GB` (`$0.593/hr`, `378,256` KV tokens) on prefill (`27.74` vs `26.66 req/s` at `L=512`; `318.5 ms` vs `323.6 ms` TTFT p95 at `L=4096`), yet trailed both `A100` (`70.6 tok/s`) and `RTX 4090` (`55.4 tok/s`) on low-batch decode (`46.4 tok/s`).
+* **TaiChi-style decision boundary (6 placements × 3 SLO tiers, `pure_p95` decode):**
+  - **Balanced & Relaxed SLOs:** `Aggregated` won **22 / 24 cells per tier** (cheap single-GPU `RTX 3090`/`4090` reached `6.12–8.81 req/s/$`). Only Hetero win: `L40S → A100` (`+1.8%` to `+3.4%`).
+  - **Tight SLO (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`), long context `(4096, 64)`:** Below `10.41 Gbps`, `Aggregated` won. Above `10.41 Gbps`, **`L40S → RTX 3090`** reached **`1.96 req/s/$` (`+76.3%`; `+123.3%` at median Vast.ai prices)** and **`L40S → RTX 4090`** reached **`1.90 req/s/$` (`+71.3%`)**.
+* **KV-size & FP8 sensitivity (`L40S → RTX 3090`, `(4096, 64)` tight):** FP8 wire compression (`1.95×`, `10 ms` codec) lowers break-even bandwidth from **`10.41 → 5.65 Gbps`** (`Qwen2.5-7B`, `56 KB/tok`, unlocking 10 GbE) and from **`23.79 → 12.92 Gbps`** (`128 KB/tok` Llama-3.1-8B-like cache, unlocking 25 GbE).
+
+### Option A v1 & v2: Same-Host `2× A100-PCIE-40GB` End-to-End Validation (`24.3 GB/s` PCIe)
+* **Decode benefits confirmed:** Both `PyNcclConnector` V0 (`v0.8.5`) and `NixlConnector` V1 (`v0.11.0`) passed real-prompt coherence checks and eliminated prefill-decode interference (`TPOT p95`: `13.6–14.9 ms` vs `18.5 ms` `Agg-2` V0 at `(4096, 64), λ=0.5`). Zero-prefill decode reached `829.6 tok/s` at `L=1024, c=32` (`+26%` above Option B's conservative `pure_p95`).
+* **Transport overhead dominated TTFT in unprivileged containers:** On `24.3 GB/s` PCIe (`9.7 ms` pure wire time for `234.9 MB` 4k KV):
+  - **`PyNcclConnector` V0:** `336.1 ms` handoff (`L=4096, λ=0.5`), pushing TTFT p95 to `882.4 ms` vs `Agg-2` V0 `398.0 ms` (and OOM at `λ=3.0` from `0.85` mem util + `5 GB` external buffer).
+  - **`NixlConnector` V1 (default `UCX_NET_DEVICES=all`):** `6,908.9 ms` p95 handoff (`0.45–2.1 Gbps` effective, consistent with UCX fallback rather than PCIe `cuda_ipc`), pushing TTFT p95 to `7,281.6 ms` vs `Agg-2` V1 `395.5 ms` (`4.64 req/s/$` on `(1024, 128)` balanced).
+  - **`MooncakeConnector`:** unavailable in `vllm 0.11.0` (`ModuleNotFoundError`).
+* **Hard systems budget derived:** For `L40S → RTX 3090` `(4096, 64)` tight SLO to beat `Aggregated` at `25 Gbps`, **non-wire handoff overhead must remain `< ~100 ms`** (`≤ 20–50 ms` ideally); at `≥ 200 ms`, `Aggregated` wins even at infinite bandwidth.
+
+### Total Cloud Spend & Reproducibility
+* Total December 2026 Vast.ai spend (4 Option B runs + 3 aborted attempts + Option A v1 + Option A v2): **`~$1.68`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
 
 ---
 

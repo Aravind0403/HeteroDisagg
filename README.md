@@ -117,6 +117,47 @@ hetero-plan generate --cluster l40s_and_3090.json --model llama-3-8b --engine sg
 
 ---
 
+## Thesis Results (December 2026: Option B Quartet & Option A Same-Host Validation)
+
+> **Thesis Question:** *Under what workload and network conditions does heterogeneous prefill/decode placement improve SLO-compliant throughput per dollar over the best aggregated and homogeneous configurations?*
+
+Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real **`vLLM`** across **`~$1.68` total cloud spend** (all instances verified destroyed), we collected four single-GPU profiles (**Option B**) and two end-to-end `2× A100-PCIE-40GB` validations (**Option A v1/v2**). For complete raw tables, design rationale, trade-offs, and aborted-run notes, see **[docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md)**.
+
+### 1. Real Hardware-Phase Split Confirmed (Option B — `vLLM 0.8.5`)
+
+| GPU | `$/hr` | `max_kv_tokens` | `P512` (rps) | `P4096` (rps) | Min `P4096` TTFT p95 | `D512 c=1` (tok/s) | Artifact |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **RTX 3090** | `$0.242` | `114,064` | `9.85` | `1.16` | `873.1 ms` | `43.6` | [`option_b_rtx3090_qwen7b.json`](benchmarks/option_b_rtx3090_qwen7b.json) |
+| **RTX 4090** | `$0.314` | `109,808` | `16.47` | `1.98` | `512.9 ms` | `55.4` | [`option_b_rtx4090_qwen7b.json`](benchmarks/option_b_rtx4090_qwen7b.json) |
+| **A100-PCIE-40GB** | `$0.593` | `378,256` | `26.66` | `3.15` | `323.6 ms` | **`70.6`** | [`option_b_a100_40gb_qwen7b.json`](benchmarks/option_b_a100_40gb_qwen7b.json) |
+| **L40S 45GB** | `$0.534` | **`460,784`** | **`27.74`** | **`3.15`** | **`318.5 ms`** | `46.4` | [`option_b_l40s_qwen7b.json`](benchmarks/option_b_l40s_qwen7b.json) |
+
+`L40S` beat `A100` at prefill at lower cost, yet lost even to `RTX 4090` at low-batch decode.
+
+### 2. Decision Boundary (6 Placements × 3 SLO Tiers, `pure_p95` Decode Model)
+
+* **Balanced (`TTFT ≤ 1s, TPOT ≤ 50ms p95`) & Relaxed (`TTFT ≤ 2.5s, TPOT ≤ 100ms p95`):** **`Aggregated` wins 22 / 24 cells per tier** (confirming TaiChi: don't blindly disaggregate). Only narrow Hetero win: `L40S → A100` (`+1.8%` to `+3.4%`).
+* **Tight (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`) + long context `(4096, 64)`:**
+  * `≤ 10.4 Gbps`: **`Aggregated` wins** (KV transfer breaks the `500 ms` TTFT budget).
+  * **`> 10.4 Gbps`:** **`L40S → RTX 3090`** hits **`1.96 req/s/$` (`+76.3%` vs best non-hetero; `+123.3%` at median Vast.ai prices)**; **`L40S → RTX 4090`** hits **`1.90 req/s/$` (`+71.3%`)**; **`L40S → A100`** hits **`2.25 req/s/$` (`+4.7%`)**.
+  * Heatmap: [`benchmarks/boundary_l40s_vs_rtx3090_tight.png`](benchmarks/boundary_l40s_vs_rtx3090_tight.png)
+* **KV-Size & FP8 Wire Sensitivity (`L40S → RTX 3090`, `(4096, 64)` tight):** FP8 (`1.95×`, `10 ms` codec) lowers break-even bandwidth from **`10.41 → 5.65 Gbps`** on `Qwen2.5-7B` (`56 KB/tok`, unlocks 10 GbE) and from **`23.79 → 12.92 Gbps`** on a `Llama-3.1-8B`-like cache (`128 KB/tok`, unlocks 25 GbE).
+
+### 3. End-to-End Same-Host Validation: Transport Overhead Is the Make-or-Break Wall (Option A v1/v2)
+
+On **`2× A100-PCIE-40GB` (`24.3 GB/s` PCIe, `9.7 ms` pure wire time for `234.9 MB` 4k KV)**, both connectors passed coherence checks (`"The capital city of France is"` → `" Paris. It is located in the northern"`) and eliminated prefill jitter (`TPOT p95`: **`13.6–14.9 ms`** vs `18.5 ms` `Agg-2` V0), and zero-prefill decode beat Option B's `pure_p95` by `+22–26%` (`829.6 tok/s` at `L=1024, c=32`). However, **non-wire handoff overhead killed the end-to-end TTFT win**:
+
+| System | `(4096, 64)` `λ=0.5` TTFT p95 | Handoff (`H`) | TPOT p95 | `(4096, 64)` Best `req_gp/$` | `(1024, 128)` Best `req_gp/$` |
+|---|---:|---:|---:|---:|---:|
+| **`Agg-2` V0 (`v0.8.5`)** | `398.0 ms` | `0 ms` | `18.5 ms` | `1.39` (`tail`: `0.97`) | `4.09` (`tail=True`) |
+| **`Agg-2` V1 (`v0.11.0`)** | **`395.5 ms`** | `0 ms` | `13.7 ms` | **`1.50`** (`tail`: `0.75`) | **`4.64`** (`tail=True`) |
+| **`1P → 1D PyNccl` V0 (`v0.8.5`)** | `882.4 ms` (`544 + 336`) | **`336.1 ms`** | `14.9 ms` | `0.48` (`tail=False`) | *(OOM @ `λ=3.0`)* |
+| **`1P → 1D NIXL` V1 (`v0.11.0`, default UCX)** | `7,281.6 ms` (`420 + 6,909`) | **`6,908.9 ms`** | **`13.6 ms`** | `0.00` (`tail=False`) | `1.12` (`tail`: `1.00` @ `λ=1.0`) |
+
+*Sensitivity takeaway:* For **`L40S → RTX 3090`** at `(4096, 64)` tight SLO (25 Gbps), **non-wire handoff overhead must stay below `~100 ms`** (`≤ 20–50 ms` ideally); above `~180–200 ms`, `Aggregated` wins even at infinite bandwidth. (`MooncakeConnector` was not exposed in `vllm 0.11.0`.)
+
+---
+
 ## Staged Hardware Validation Progression (Steps 0 – 4)
 
 HeteroDisagg follows a strict 5-stage empirical validation ladder on real physical silicon, moving systematically from single-host readiness and physical multi-GPU handoff to controlled transfer studies and full cross-machine networked execution across disparate GPU architectures:
@@ -240,7 +281,8 @@ Prior to establishing the formal October 2026 5-stage validation ladder, an init
 * [TRADEOFFS.md](TRADEOFFS.md): Explicit record of design trade-offs, rejected alternatives, and systems rationale.
 * [BENCHMARKS.md](BENCHMARKS.md): Formal validation protocol, statistical standards, quality guardrails ($\Delta\text{PPL}$), and benchmark progression.
 * [docs/UPSTREAM_RFC.md](docs/UPSTREAM_RFC.md): Formal proposal for vLLM / SGLang communities.
-* [docs/TECHNICAL_REPORT.md](docs/TECHNICAL_REPORT.md): Comprehensive staff-level engineering report.
+* [docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md): Full December 2026 experiments log (Option B Quartet, Option A v1/v2, exact benchmarks, design decisions, and trade-offs).
+* [docs/TECHNICAL_REPORT.md](docs/TECHNICAL_REPORT.md): Comprehensive engineering report.
 * [archive/SAME_HOST_BENCHMARKS.md](archive/SAME_HOST_BENCHMARKS.md): Archived September 2026 exploratory study on Vast.ai Host ID `399360`.
 * [configs/hardware/](configs/hardware/): Reference hardware specifications for modern accelerators.
 * [configs/clusters/](configs/clusters/): Reference heterogeneous cluster inventory profiles.
