@@ -1,0 +1,67 @@
+{
+  "experiment": "Option A Same-Host End-to-End Validation (2x A100 PCIe 40GB)",
+  "source_task_log": "task-297 (Vast.ai contract 67874948, Estonia EE, $1.180/hr, 18.4 min, ~$0.361)",
+  "hardware": {
+    "gpu_0": "NVIDIA A100-PCIE-40GB (40960 MiB)",
+    "gpu_1": "NVIDIA A100-PCIE-40GB (40960 MiB)",
+    "pcie_bw_gb_s": 24.3,
+    "cost_per_hour_2gpu_usd": 1.18
+  },
+  "engine": {
+    "name": "vllm",
+    "version": "0.8.5",
+    "vllm_use_v1": 0,
+    "kv_connector": "PyNcclConnector",
+    "kv_buffer_size_bytes": 5000000000,
+    "gpu_memory_utilization": 0.85,
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "dtype": "bfloat16"
+  },
+  "coherence_check": {
+    "ok": true,
+    "prompt": "The capital city of France is",
+    "text_preview": " Paris. It is located in the northern",
+    "ttft_ms": 199.2,
+    "handoff_first_tok_ms": 147.1
+  },
+  "aggregated_2x_raw_artifact": "benchmarks/option_a_2x_a100_qwen7b.json",
+  "aggregated_2x_summary": {
+    "4096_64_tight": [
+      {"lambda": 0.5, "achieved_rps": 0.48, "ttft_p95_ms": 398.0, "tpot_p95_ms": 18.5, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 0.40, "req_goodput_rps_per_dollar": 0.40, "errors": 0},
+      {"lambda": 1.0, "achieved_rps": 1.14, "ttft_p95_ms": 401.0, "tpot_p95_ms": 19.0, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 0.97, "req_goodput_rps_per_dollar": 0.95, "errors": 0},
+      {"lambda": 2.0, "achieved_rps": 2.19, "ttft_p95_ms": 586.9, "tpot_p95_ms": 35.4, "tail_p95_pass": false, "tail_p95_rps_per_dollar": 0.00, "req_goodput_rps_per_dollar": 1.39, "errors": 0},
+      {"lambda": 3.0, "achieved_rps": 3.13, "ttft_p95_ms": 840.4, "tpot_p95_ms": 49.5, "tail_p95_pass": false, "tail_p95_rps_per_dollar": 0.00, "req_goodput_rps_per_dollar": 1.29, "errors": 0},
+      {"lambda": 4.0, "achieved_rps": 3.59, "ttft_p95_ms": 896.3, "tpot_p95_ms": 67.5, "tail_p95_pass": false, "tail_p95_rps_per_dollar": 0.00, "req_goodput_rps_per_dollar": 0.99, "errors": 0}
+    ],
+    "1024_128_balanced": [
+      {"lambda": 1.0, "achieved_rps": 1.12, "ttft_p95_ms": 120.7, "tpot_p95_ms": 15.1, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 0.95, "req_goodput_rps_per_dollar": 0.95, "errors": 0},
+      {"lambda": 2.0, "achieved_rps": 1.95, "ttft_p95_ms": 105.2, "tpot_p95_ms": 15.9, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 1.66, "req_goodput_rps_per_dollar": 1.66, "errors": 1},
+      {"lambda": 4.0, "achieved_rps": 3.82, "ttft_p95_ms": 120.8, "tpot_p95_ms": 17.9, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 3.24, "req_goodput_rps_per_dollar": 3.24, "errors": 0},
+      {"lambda": 6.0, "achieved_rps": 4.83, "ttft_p95_ms": 128.1, "tpot_p95_ms": 21.3, "tail_p95_pass": true, "tail_p95_rps_per_dollar": 4.09, "req_goodput_rps_per_dollar": 4.09, "errors": 0}
+    ]
+  },
+  "disagg_1p1d_decode_calibration": [
+    {"input_len": 4096, "output_len": 64, "concurrency": 4, "decode_tok_per_s": 114.4, "prefill_rpc_p50_ms": 915.3, "handoff_p50_ms": 362.0, "tpot_p50_ms": 14.5, "tpot_p95_ms": 19.9, "errors": 0},
+    {"input_len": 4096, "output_len": 64, "concurrency": 8, "decode_tok_per_s": 140.2, "prefill_rpc_p50_ms": 2117.8, "handoff_p50_ms": 416.4, "tpot_p50_ms": 16.6, "tpot_p95_ms": 41.9, "errors": 0},
+    {"input_len": 4096, "output_len": 64, "concurrency": 16, "decode_tok_per_s": 159.4, "prefill_rpc_p50_ms": 2798.0, "handoff_p50_ms": 1732.4, "tpot_p50_ms": 20.1, "tpot_p95_ms": 69.0, "errors": 0},
+    {"input_len": 1024, "output_len": 128, "concurrency": 8, "decode_tok_per_s": 402.4, "prefill_rpc_p50_ms": 610.3, "handoff_p50_ms": 69.6, "tpot_p50_ms": 14.4, "tpot_p95_ms": 14.5, "errors": 0},
+    {"input_len": 1024, "output_len": 128, "concurrency": 16, "decode_tok_per_s": 621.9, "prefill_rpc_p50_ms": 749.2, "handoff_p50_ms": 574.9, "tpot_p50_ms": 15.4, "tpot_p95_ms": 17.4, "errors": 0},
+    {"input_len": 1024, "output_len": 128, "concurrency": 32, "decode_tok_per_s": 829.6, "prefill_rpc_p50_ms": 1977.3, "handoff_p50_ms": 628.3, "tpot_p50_ms": 18.0, "tpot_p95_ms": 26.1, "errors": 0}
+  ],
+  "disagg_1p1d_poisson_4096_64_tight": [
+    {"lambda": 0.5, "achieved_rps": 0.48, "ttft_p95_ms": 882.4, "prefill_rpc_p95_ms": 543.8, "handoff_p95_ms": 336.1, "tpot_p95_ms": 14.9, "tail_p95_pass": false, "req_goodput_rps_per_dollar": 0.32, "errors": 0},
+    {"lambda": 1.0, "achieved_rps": 1.13, "ttft_p95_ms": 977.1, "prefill_rpc_p95_ms": 699.0, "handoff_p95_ms": 364.1, "tpot_p95_ms": 24.2, "tail_p95_pass": false, "req_goodput_rps_per_dollar": 0.48, "errors": 0},
+    {"lambda": 2.0, "achieved_rps": 2.17, "ttft_p95_ms": 4589.6, "prefill_rpc_p95_ms": 2010.1, "handoff_p95_ms": 3133.7, "tpot_p95_ms": 120.3, "tail_p95_pass": false, "req_goodput_rps_per_dollar": 0.25, "errors": 0},
+    {"lambda": 3.0, "achieved_rps": 2.04, "ttft_p95_ms": 7986.6, "prefill_rpc_p95_ms": 2435.7, "handoff_p95_ms": 5684.2, "tpot_p95_ms": 74.5, "tail_p95_pass": false, "req_goodput_rps_per_dollar": 0.00, "errors": 30, "note": "Producer OOM at lambda=3.0 (39.26/39.49 GiB: gpu_mem_util=0.85 + 5GB PyNccl kv_buffer outside PagedAttention pool). Aborted lambda=4.0 print on None formatting."}
+  ],
+  "handoff_overhead_sensitivity_l40s_to_3090_4096_64_tight": [
+    {"fixed_handoff_ms": 1.0, "break_even_gbps": 10.41, "winner_25gbps": "hetero_disagg", "advantage_pct": 76.3},
+    {"fixed_handoff_ms": 20.0, "break_even_gbps": 11.63, "winner_25gbps": "hetero_disagg", "advantage_pct": 76.3},
+    {"fixed_handoff_ms": 50.0, "break_even_gbps": 14.29, "winner_25gbps": "hetero_disagg", "advantage_pct": 76.3},
+    {"fixed_handoff_ms": 100.0, "break_even_gbps": 23.05, "winner_25gbps": "hetero_disagg", "advantage_pct": 76.3},
+    {"fixed_handoff_ms": 150.0, "break_even_gbps": 59.61, "winner_25gbps": "aggregated", "advantage_pct": -100.0},
+    {"fixed_handoff_ms": 200.0, "break_even_gbps": null, "winner_25gbps": "aggregated", "advantage_pct": -100.0},
+    {"fixed_handoff_ms": 336.0, "break_even_gbps": null, "winner_25gbps": "aggregated", "advantage_pct": -100.0}
+  ],
+  "cleanup_verified_zero_instances": true
+}
