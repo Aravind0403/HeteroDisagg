@@ -21,7 +21,11 @@ All numerical values below are extracted directly from the checked-in JSON artif
 | **Option B — 3 aborted attempts** | — | A100 SFTP fail, 3090 1200s timeout, 3090 slow image pull | `vLLM 0.8.5` | All destroyed | `~$0.140` | Fixed in runner (`y\n`, SSH stream, 2400s timeout) |
 | **Option A v1** | `31ae753` | 2× A100-PCIE-40GB (`id=52618402`, EE, `24.3 GB/s` PCIe) | `vLLM 0.8.5` V0 (`Agg-2` vs `PyNcclConnector`) | 18.4 min, destroyed (OOM at `λ=3.0`) | `$0.361` | [`option_a_summary.json`](../benchmarks/option_a_summary.json), [`option_a_2x_a100_qwen7b.json`](../benchmarks/option_a_2x_a100_qwen7b.json) |
 | **Option A v2** | `c62b125` (`git=31ae753`) | 2× A100-PCIE-40GB (`id=52618402`, EE, `24.3 GB/s` PCIe) | `vLLM 0.11.0` V1 (`Agg-2` vs `NixlConnector`; `Mooncake` skipped) | 25.2 min, destroyed | `$0.495` | [`option_a_v2_2x_a100_qwen7b.json`](../benchmarks/option_a_v2_2x_a100_qwen7b.json) |
-| **Total Verified Cloud Spend** | — | — | — | **0 active instances** | **`~$1.68`** | — |
+| **Step 2 — `rtx5090_v012`** | `4d931d4` | 1× RTX 5090 32GB (CA, US) | Pinned `vLLM 0.12.0` (`cu129`, `9216` ctx, `+8192`) | 26.7 min, destroyed (`67958785`) | `$0.263` | [`option_b_v012_rtx5090_qwen7b.json`](../benchmarks/option_b_v012_rtx5090_qwen7b.json) |
+| **Step 2 — `l40s_v012`** | `4d931d4` | 1× L40S 45GB (RO) | Pinned `vLLM 0.12.0` (`cu129`, `9216` ctx, `+8192`) | 33.7 min, destroyed (`67959263`) | `$0.412` | [`option_b_v012_l40s_qwen7b.json`](../benchmarks/option_b_v012_l40s_qwen7b.json) |
+| **Step 2 — `rtx3090_v012`** | `4d931d4` | 1× RTX 3090 24GB (CZ) | Pinned `vLLM 0.12.0` (`cu129`, `9216` ctx, `+8192`) | 36.4 min, destroyed (`67962278`) | `$0.147` | [`option_b_v012_rtx3090_qwen7b.json`](../benchmarks/option_b_v012_rtx3090_qwen7b.json) |
+| **Step 2 — 3 aborted pulls** | — | Slow Docker unpack hosts (`66356782`×2, `50556739`) | `vLLM 0.12.0` | All destroyed | `~$0.133` | Host exclusions added |
+| **Total Verified Cloud Spend** | — | — | — | **0 active instances** | **`~$2.64`** | — |
 
 ---
 
@@ -163,18 +167,53 @@ Both runs executed on Vast.ai offer `id=52618402` (`$1.180/hr`, Estonia, EE) usi
 
 ---
 
-## 6. Inventory of Scripts & Artifacts Created
+## 6. Step 2 — Pinned `vLLM 0.12.0` Refresh (`RTX 5090`, `L40S`, `RTX 3090`, `L=512..8192`)
 
-* **Model & Analyzer:** `hetero_policy/goodput_model.py`, `scripts/analyze_decision_boundary.py`, `tests/test_goodput_model.py`
-* **Cloud Profilers & Orchestrators:** `scripts/profile_single_gpu_vllm.py`, `scripts/run_option_b_vast.py`, `scripts/run_option_a_same_host_vllm.py`, `scripts/run_option_a_vast.py`, `scripts/run_option_a_v2_connectors.py`, `scripts/run_option_a_v2_vast.py`
-* **Profiles & Logs:** `benchmarks/option_b_{rtx3090,rtx4090,a100_40gb,l40s}_qwen7b.{json,vllm.log}`, `benchmarks/option_a_2x_a100_qwen7b.json`, `benchmarks/option_a_summary.json`, `benchmarks/option_a_v2_2x_a100_qwen7b.json`, `benchmarks/optA_*.log`, `benchmarks/optAv2_*.log`
-* **Heatmaps & Boundary Reports:** `benchmarks/boundary_l40s_vs_{rtx3090,rtx4090,a100}_tight.{json,png}`, `benchmarks/boundary_l40s_vs_{rtx4090,a100}_balanced.{json,png}`
+All three runs used the identical pinned digest **`vllm/vllm-openai@sha256:6766ce0c459e24b76f3e9ba14ffc0442131ef4248c904efdcbf0d89e38be01fe`** (`v0.12.0`, `torch 2.9.0+cu129`, CUDA 12.9, archs `sm_70..sm_120`, `CUDA_MATMUL_OK` smoke gate), `Qwen/Qwen2.5-7B-Instruct` (`bfloat16`), `--max-model-len 9216`, `--include-8192`, `--quick`, prefix cache disabled. `H100 SXM` was skipped for this batch (`$2.805/hr` min / `$3.403/hr` median live on Vast.ai).
+
+### Raw Measurements (`v0.12.0`)
+
+| GPU Profile | VRAM (GB) | Live `$/hr` | `max_kv_tokens` (`9,216` ctx) | `P512 c=1` | `P4096 c=1` | `P8192 c=1` (TTFT p95) | `D512 c=1` (p95) | `D4096 c=4` (p95) | `D8192 c=1` (p95) | Preemptions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`rtx3090_v012`** | `24.00` | `$0.242` | `104,080` (`11.29×`) | `8.52` | `1.16` | `0.54` (`1,869.9 ms`) | `44.1` (`22.0 ms`) | `51.8` (`61.9 ms`) | `19.6` (`22.6 ms`) | `12` @ `D(8192,16)`, `6` @ `A(8192,0.5)` |
+| **`l40s_v012`** | `44.99` | `$0.734` | **`454,368`** (`49.30×`) | `20.76` | `3.21` | `1.51` (**`662.6 ms`**) | `46.6` (`20.7 ms`) | `94.4` (`36.3 ms`) | `30.9` (`21.5 ms`) | `0` |
+| **`rtx5090_v012`** | `31.84` | `$0.590` | `234,528` (`25.45×`) | **`25.79`** | **`3.23`** | **`1.51`** (`663.8 ms`) | **`87.1`** (`10.8 ms`) | **`130.0`** (`25.2 ms`) | **`45.4`** (`11.2 ms`) | `0` |
+
+### `v0.8.5` → `v0.12.0` Stability & Data-Quality Audit
+* **Version delta is small (`~1–5%`):** `RTX 3090` `P4096 c=1` `1.14 → 1.16 rps`, `D512 c=1` `43.6 → 44.1 tok/s`; `L40S` `P4096 c=1` `3.12 → 3.21 rps`, `D512 c=1` `46.4 → 46.6 tok/s`, `D4096 c=1` `37.7 → 38.2 tok/s`.
+* **Single-request `errors=1` client quirk (`200 OK`, zero server HTTP errors):** All **7/7** profiling runs (`v0.8.5` + `v0.12.0`) hit `errors=1` at `P(512, 2)` from a deterministic random-token prompt returning an empty chunk with `output_len=1`. `l40s_v012` also hit `errors=1` at `D(4096, 1)` (`31/32` OK, `0` preemptions), and `rtx3090_v012` at `A(8192, 0.25)` (`19/20` OK). Passing `--max-errors-per-point 1` to `scripts/analyze_decision_boundary.py` (raw JSONs untouched; default remains `0`) changed **only 1 cell** across all 45 pair×SLO×workload cells: `L40S+3090` `(4096, 64)` tight restored `Homo-Disagg L40S→L40S` (`0.822` at `$0.734`, `1.130` at `$0.534`), correcting `H:(L40S→3090)`'s margin from `+223.3% → +110.9%` (`+163.6% → +71.9%` at `$0.534`).
+
+### 3-Pair Decision Boundary (`v0.12.0`, `pure_p95`, `25 Gbps`, `per_prefill_replica`, `max_err=1`)
+
+| Pair & Case | Winner | Cont. Scaled `req/s/$` (`P:D`) | `1:1` Pair `req/s/$` | Discrete Pool (`$/hr`, `req/s`) | Hetero vs Best Non-Hetero | BE BW | Artifact |
+|---|---|---:|---:|---|---:|---:|---|
+| **`L40S+3090`, `(4096,64)` tight** (`$0.734`/`$0.242`) | `H: L40S→3090` | `1.73` (`1:4.63`) | `0.71` | `1:4` → `1.63` (`$1.702`, `2.78`) | **`+110.9%`** (vs `D:L40S 0.822`) | `9.82 G` | [`boundary_v012_l40s_vs_rtx3090_tight.png`](../benchmarks/boundary_v012_l40s_vs_rtx3090_tight.png) |
+| **`L40S+3090`, `(8192,64)` bal.** (`$0.734`/`$0.242`) | `H: L40S→3090` | `1.19` (`1:2.18`) | `0.71` | `1:2` → `1.13` (`$1.218`, `1.38`) | **`+78.7%`** | `11.17 G` | [`boundary_v012_l40s_vs_rtx3090_balanced.png`](../benchmarks/boundary_v012_l40s_vs_rtx3090_balanced.png) |
+| **`5090+3090`, `(4096,64)` tight** (`$0.590`/`$0.242`) | **`D: 5090→5090`** | **`2.38`** (`1:1.30`) | **`2.10`** | `2:3` → **`2.19`** (`$2.952`, `6.47`) | **`-20.8%`** (`H:5090→3090` `1.88`, `1:4.66` / `1:4`=`1.78`) | Never | [`boundary_v012_rtx5090_vs_rtx3090_tight.png`](../benchmarks/boundary_v012_rtx5090_vs_rtx3090_tight.png) |
+| **`5090+3090`, `(8192,64)` bal.** (`$0.590`/`$0.242`) | **`H: 5090→3090`** | **`1.35`** (`1:2.18`) | `0.83` | `1:2` → **`1.29`** (`$1.074`, `1.38`) | **`+7.1%`** scaled / **`+3.6%`** disc. (vs `D:5090 1.26`/`1.24`) | `11.21 G` | [`boundary_v012_rtx5090_vs_rtx3090_balanced.png`](../benchmarks/boundary_v012_rtx5090_vs_rtx3090_balanced.png) |
+| **`L40S+5090`, all workloads** | `Agg/D: 5090` | `2.38` (`4k` tight) / `6.47` (`512` tight) | `2.10` / `3.75` | `5090` dominates every cell | **`-3.2%` to `-43.2%`** | Never | [`boundary_v012_l40s_vs_rtx5090_tight.png`](../benchmarks/boundary_v012_l40s_vs_rtx5090_tight.png) |
+
+* **Key sensitivity checks:**
+  * **Price flip on `(4096, 64)` tight:** With `5090` at `$0.590/hr`, `H:(5090→3090)` beats `D:(5090→5090)` only when `RTX 3090` falls below **`~$0.165/hr`** (`$0.170` → `-1.6%`, `$0.160` → `+1.8%`, `$0.150` → `+5.5%`).
+  * **Pool ratio check:** Measured `5090→3090` ratio at `(4096, 64)` tight is **`1:4.66` scaled / `1:4` discrete** (not `1:2`).
+  * **`L=8192` wire floor & non-wire ceiling (`5090→3090` balanced, 25 Gbps):** `469.76 MB` FP16 KV = **`150.32 ms`** pure wire time; `H:(5090→3090)` stays feasible up to **`~185 ms`** non-wire overhead (`≥ 190 ms` flips to `Aggregated 5090`). At `(4096, 64)` tight (`75.16 ms` wire floor), ceiling is **`~115 ms`** non-wire overhead (`≥ 120 ms` flips to `Aggregated`).
+  * **`shared_pool` vs `per_prefill_replica` (`5090+3090` `(4096, 64)` tight, discrete `10 Gbps`):** `per_prefill_replica` picks `2:3` (`2.19 req/s/$`, `6.47 req/s`), whereas `shared_pool` caps the pool and drops to `1:1` (`2.10 req/s/$`, `2.48 req/s`).
+  * **FP8 wire compression @ `(8192, 64)` balanced (`5090→3090`):** `56 KB/tok` FP16 `11.21 Gbps` → FP8 (`1.95×`, `10 ms`) **`5.93 Gbps`**; `128 KB/tok` FP16 `25.62 Gbps` → FP8 (`10 ms`) **`13.54 Gbps`**.
 
 ---
 
-## 7. Next Staged Protocol
+## 7. Inventory of Scripts & Artifacts Created
 
-1. **Single-version CUDA 12.8+ `vLLM` refresh (pinned `@sha256` digest):** reprofile `RTX 3090`, `L40S`, and add **`RTX 5090`** (plus `H100 SXM` if live quote fits budget — currently `~$1.73/hr` low / `$2.36/hr` median, i.e., `~$0.58–$0.98` for 20–25 min before setup). Add **`8192`-token prompts** with `--max-model-len >= max_prompt + max_output` (e.g., `9216`). Recompute every pool ratio from measured data (do not assume `1:2` for 5090).
-2. **Connector transport gate:** test candidate transport settings (`UCX_TLS=cuda_ipc,cuda_copy,sm`, `--ipc=host`, or SGLang) and **verify the actual backend path** — target **`< 50 ms` non-wire overhead** (`< 100 ms` review gate) at `L=4096`, then re-check the model at the real link rate.
-3. **End-to-end heterogeneous win test (`Option C`):** run the winning balanced physical pool (e.g., `1P:4D` at total hourly cost) on a real private VPC / `≥ 25 Gbps` fabric (gated on `iperf3`) against **both** the best **Aggregated** and best **Homogeneous-Disaggregated** pools under identical workload, SLO, arrival process, pinned software digest, and pricing snapshot.
+* **Model & Analyzer:** `hetero_policy/goodput_model.py`, `scripts/analyze_decision_boundary.py`, `tests/test_goodput_model.py`
+* **Cloud Profilers & Orchestrators:** `scripts/profile_single_gpu_vllm.py`, `scripts/run_option_b_vast.py`, `scripts/run_option_a_same_host_vllm.py`, `scripts/run_option_a_vast.py`, `scripts/run_option_a_v2_connectors.py`, `scripts/run_option_a_v2_vast.py`
+* **Profiles & Logs (`v0.8.5` & `v0.12.0`):** `benchmarks/option_b_{rtx3090,rtx4090,a100_40gb,l40s}_qwen7b.{json,vllm.log}`, `benchmarks/option_b_v012_{rtx3090,l40s,rtx5090}_qwen7b.{json,vllm.log}`, `benchmarks/option_a_2x_a100_qwen7b.json`, `benchmarks/option_a_summary.json`, `benchmarks/option_a_v2_2x_a100_qwen7b.json`, `benchmarks/optA_*.log`, `benchmarks/optAv2_*.log`
+* **Heatmaps & Boundary Reports:** `benchmarks/boundary_l40s_vs_{rtx3090,rtx4090,a100}_tight.{json,png}`, `benchmarks/boundary_l40s_vs_{rtx4090,a100}_balanced.{json,png}`, `benchmarks/boundary_v012_{rtx5090_vs_rtx3090,l40s_vs_rtx3090}_{tight,balanced}.{json,png}`, `benchmarks/boundary_v012_l40s_vs_rtx5090_tight.{json,png}`
+
+---
+
+## 8. Next Staged Protocol
+
+1. **Completed:** Single-version CUDA 12.9 `vLLM v0.12.0` refresh (`RTX 3090`, `L40S`, `RTX 5090`, `L=512..8192`). `H100 SXM` optional if live pricing drops from `$2.80–$3.40/hr`.
+2. **Step 3 — Connector transport gate:** test candidate transport settings (`UCX_TLS=cuda_ipc,cuda_copy,sm`, `--ipc=host`, or SGLang) and **verify the actual backend path** — target **`< 50 ms` non-wire overhead** (`< 100 ms` review gate) at `L=4096` (on top of `75.16 ms` wire floor @ 25 Gbps), then re-check the model at the real link rate.
+3. **Step 4 — End-to-end heterogeneous win test (`Option C`):** run the winning balanced physical pool (e.g., `1P:2D` **`5090 → 3090`** at `(8192, 64)` balanced, or `1P:4D` **`L40S → 3090`** / **`5090 → 3090`** if `3090 < $0.165/hr` at `(4096, 64)` tight) on a real private VPC / `≥ 25 Gbps` fabric (gated on `iperf3`) against **both** the best **Aggregated** and best **Homogeneous-Disaggregated** pools (`2:3` `5090→5090` / `1:1` `5090→5090`) under identical workload, SLO, arrival process, pinned software digest, and pricing snapshot.
 4. **Deferred:** `A100 SXM 80GB`, `A40`/`A10G`, larger models (`14B/32B/70B`), Apple Silicon, and AMD ROCm until the core heterogeneous win is empirically tested.

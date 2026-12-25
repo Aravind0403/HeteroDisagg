@@ -121,29 +121,39 @@ hetero-plan generate --cluster l40s_and_3090.json --model llama-3-8b --engine sg
 
 > **Thesis Question:** *Under what workload and network conditions does heterogeneous prefill/decode placement improve SLO-compliant throughput per dollar over the best aggregated and homogeneous configurations?*
 
-Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real **`vLLM`** across **`~$1.68` total cloud spend** (all instances verified destroyed), we collected four single-GPU profiles (**Option B**) and two end-to-end `2× A100-PCIE-40GB` validations (**Option A v1/v2**). For complete raw tables, design rationale, trade-offs, and aborted-run notes, see **[docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md)**.
+Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real **`vLLM`** across **`~$2.64` total cloud spend** (all instances verified destroyed), we collected:
+* Four single-GPU **`vLLM 0.8.5`** profiles (**Option B**),
+* Two end-to-end `2× A100-PCIE-40GB` validations (**Option A v1/v2**), and
+* Three single-version pinned **`vLLM 0.12.0`** profiles (`sha256:6766ce0c...`, `torch 2.9.0+cu129`, CUDA 12.9, `max_model_len=9216`, `--include-8192`) adding **`RTX 5090`** (Blackwell `sm_120`).
 
-### 1. Real Hardware-Phase Split Confirmed (Option B — `vLLM 0.8.5`)
+For complete raw tables, design rationale, trade-offs, and aborted-run notes, see **[docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md)**.
 
-| GPU | `$/hr` | `max_kv_tokens` | `P512` (rps) | `P4096` (rps) | Min `P4096` TTFT p95 | `D512 c=1` (tok/s) | Artifact |
-|---|---:|---:|---:|---:|---:|---:|---|
-| **RTX 3090** | `$0.242` | `114,064` | `9.85` | `1.16` | `873.1 ms` | `43.6` | [`option_b_rtx3090_qwen7b.json`](benchmarks/option_b_rtx3090_qwen7b.json) |
-| **RTX 4090** | `$0.314` | `109,808` | `16.47` | `1.98` | `512.9 ms` | `55.4` | [`option_b_rtx4090_qwen7b.json`](benchmarks/option_b_rtx4090_qwen7b.json) |
-| **A100-PCIE-40GB** | `$0.593` | `378,256` | `26.66` | `3.15` | `323.6 ms` | **`70.6`** | [`option_b_a100_40gb_qwen7b.json`](benchmarks/option_b_a100_40gb_qwen7b.json) |
-| **L40S 45GB** | `$0.534` | **`460,784`** | **`27.74`** | **`3.15`** | **`318.5 ms`** | `46.4` | [`option_b_l40s_qwen7b.json`](benchmarks/option_b_l40s_qwen7b.json) |
+### 1. Real Hardware-Phase Split Confirmed (Option B `v0.8.5` & Step 2 Pinned `v0.12.0`)
 
-`L40S` beat `A100` at prefill at lower cost, yet lost even to `RTX 4090` at low-batch decode.
+**Pinned `vLLM 0.12.0` (`max_model_len=9216`, `L=512..8192`, `--include-8192`):**
 
-### 2. Decision Boundary (6 Placements × 3 SLO Tiers, `pure_p95` Decode Model, Continuous Scaled Cap/$)
+| GPU | `$/hr` | `max_kv_tokens` | `P4096 c=1` (rps) | `P8192 c=1` (rps) | Min `P8192` TTFT p95 | `D512 c=1` (tok/s) | `D8192 c=1` (tok/s) | Artifact |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **RTX 3090** | `$0.242` | `104,080` | `1.16` | `0.54` | `1,869.9 ms` | `44.1` | `19.6` | [`option_b_v012_rtx3090_qwen7b.json`](benchmarks/option_b_v012_rtx3090_qwen7b.json) |
+| **L40S 45GB** | `$0.734` | **`454,368`** | `3.21` | `1.51` | **`662.6 ms`** | `46.6` | `30.9` | [`option_b_v012_l40s_qwen7b.json`](benchmarks/option_b_v012_l40s_qwen7b.json) |
+| **RTX 5090 32GB** | `$0.590` | `234,528` | **`3.23`** | **`1.51`** | `663.8 ms` | **`87.1`** | **`45.4`** | [`option_b_v012_rtx5090_qwen7b.json`](benchmarks/option_b_v012_rtx5090_qwen7b.json) |
 
-> **Reporting note:** Continuous-mode figures below (`goodput_per_dollar`) are **scaled capacity-per-dollar predictions** assuming an optimally balanced `P:D` ratio (`per_prefill_replica` link cap). They are **not** what a single `1P:1D` pair delivers — for example, `L40S → RTX 3090` at `(4096, 64)` tight / `25 Gbps` predicts **`1.96 req/s/$` at `1:4.37`**, **`1.90 req/s/$` at discrete `1:4`**, and only **`0.92 req/s/$` at `1:1`** (below `Aggregated L40S` at `0.93 req/s/$`).
+`v0.8.5` → `v0.12.0` shifted `RTX 3090` and `L40S` curves by only `~1–5%` (`v0.8.5` also profiled `RTX 4090` and `A100-PCIE-40GB`, see [docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md)). **Key twist from adding `RTX 5090`:** `5090` ties `L40S` on prefill while beating it by **`1.87×` on `L=512 c=1` decode** (`1.47×` at `L=8192`) at 20% lower live cost (`$0.590` vs `$0.734/hr`).
 
-* **Balanced (`TTFT ≤ 1s, TPOT ≤ 50ms p95`) & Relaxed (`TTFT ≤ 2.5s, TPOT ≤ 100ms p95`):** **`Aggregated` wins 22 / 24 cells per tier** (confirming TaiChi: don't blindly disaggregate). Only narrow Hetero win: `L40S → A100` (`+1.8%` to `+3.4%`).
-* **Tight (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`) + long context `(4096, 64)`:**
-  * `≤ 10.4 Gbps`: **`Aggregated` wins** (KV transfer breaks the `500 ms` TTFT budget).
-  * **`> 10.4 Gbps`:** **`L40S → RTX 3090`** predicts **`1.96 req/s/$` continuous scaled (`1:4.37`, `+76.3%` vs best non-hetero; `1:4` discrete `1.90`; `1:1` `0.92`; `+123.3%` at median Vast.ai prices)**; **`L40S → RTX 4090`** predicts **`1.90 req/s/$` (`+71.3%`)**; **`L40S → A100`** predicts **`2.25 req/s/$` (`+4.7%`)**.
-  * Heatmap: [`benchmarks/boundary_l40s_vs_rtx3090_tight.png`](benchmarks/boundary_l40s_vs_rtx3090_tight.png)
-* **KV-Size & FP8 Wire Sensitivity (`L40S → RTX 3090`, `(4096, 64)` tight):** FP8 (`1.95×`, `10 ms` codec) lowers break-even bandwidth from **`10.41 → 5.65 Gbps`** on `Qwen2.5-7B` (`56 KB/tok`, unlocks 10 GbE) and from **`23.79 → 12.92 Gbps`** on a `Llama-3.1-8B`-like cache (`128 KB/tok`, unlocks 25 GbE).
+### 2. Decision Boundary (`v0.12.0` 3-Pair Matrix, `pure_p95`, Continuous Scaled Cap/$)
+
+> **Reporting note:** Continuous-mode figures below are **scaled capacity-per-dollar predictions** assuming an optimally balanced `P:D` ratio (`per_prefill_replica` link cap), **not** single `1P:1D` pair rates. `max_err=1` restores `l40s_v012 D(4096,1)` (`31/32` OK, `0` HTTP errors) so `Homo-Disagg L40S→L40S` is not falsely dropped.
+
+* **Within `L40S` + `RTX 3090` (`v0.12.0`):**
+  * **`(4096, 64)` tight (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`), 25 Gbps:** **`H:(L40S → 3090)`** predicts **`1.73 req/s/$`** (`1:4.63` scaled, `1:4` discrete `1.63`, `1:1` `0.71`, **`+110.9%`** vs `D:(L40S→L40S)` `0.822`; BE `9.82 Gbps`) — [`boundary_v012_l40s_vs_rtx3090_tight.png`](benchmarks/boundary_v012_l40s_vs_rtx3090_tight.png). At ref `$0.534/hr`: `1.94 req/s/$` (`+71.9%`).
+  * **`(8192, 64)` balanced (`TTFT ≤ 1000ms, TPOT ≤ 50ms p95`), 25 Gbps:** **`H:(L40S → 3090)`** predicts **`1.19 req/s/$`** (`1:2.18` scaled, `1:2` discrete `1.13`, `1:1` `0.71`, **`+78.7%`**, BE `11.17 Gbps`) — [`boundary_v012_l40s_vs_rtx3090_balanced.png`](benchmarks/boundary_v012_l40s_vs_rtx3090_balanced.png).
+* **Adding `RTX 5090` (`$0.590/hr`) collapses the `(4096, 64)` tight Hetero win, leaving a narrow `(8192, 64)` balanced win:**
+  * **`L40S` vs `RTX 5090`:** `Hetero` **never wins** (`Break-Even BW = Never` on every workload) — [`boundary_v012_l40s_vs_rtx5090_tight.png`](benchmarks/boundary_v012_l40s_vs_rtx5090_tight.png).
+  * **`(4096, 64)` tight, 25 Gbps (`5090` vs `3090`):** **`Homo-Disagg 5090 → 5090`** wins at **`2.38 req/s/$`** (`1:1.30` scaled, **`2:3` discrete `2.19`**, **`1:1` `2.10`**), beating `H:(5090 → 3090)` (`1.88` scaled, `1:4.66`, `1:4` discrete `1.78`, `1:1` `0.83`; `H adv = -20.8%`) and `H:(L40S → 3090)` (`1.73`). `H:(5090 → 3090)` only flips ahead if `RTX 3090` drops below `~$0.165/hr` (`$0.160/hr` → `+1.8%`) — [`boundary_v012_rtx5090_vs_rtx3090_tight.png`](benchmarks/boundary_v012_rtx5090_vs_rtx3090_tight.png).
+  * **`(8192, 64)` balanced, 25 Gbps (`5090` vs `3090`):** **`H:(5090 → 3090)`** narrowly wins at **`1.35 req/s/$`** (`1:2.18` scaled, **`1:2` discrete `1.29`**, `1:1` `0.83`) vs `D:(5090 → 5090)` (`1.26` scaled, `1:1` discrete `1.24`), **`+7.1%` scaled / `+3.6%` discrete** (`BE = 11.21 Gbps`; `150.3 ms` wire floor leaves `~185 ms` non-wire TTFT headroom) — [`boundary_v012_rtx5090_vs_rtx3090_balanced.png`](benchmarks/boundary_v012_rtx5090_vs_rtx3090_balanced.png).
+  * **`(8192, 64)` tight (`TTFT ≤ 500ms`):** Infeasible on all 3 GPUs (pure `L=8192` prefill takes `~663 ms` on `5090`/`L40S`).
+* **Baseline `v0.8.5` Quartet (`L40S=$0.534`):** Balanced/Relaxed won by `Aggregated` in 22/24 cells/tier; Tight `(4096, 64)` `L40S → RTX 3090` predicted `1.96 req/s/$` (`1:4.37` scaled, `+76.3%`, BE `10.41 Gbps`) — [`boundary_l40s_vs_rtx3090_tight.png`](benchmarks/boundary_l40s_vs_rtx3090_tight.png).
+* **KV-Size & FP8 Wire Sensitivity (`56 KB/tok` vs `128 KB/tok`):** FP8 (`1.95×`, `10 ms` codec) lowers `5090 → 3090` `(8192, 64)` balanced BE from **`11.21 → 5.93 Gbps`** (`56 KB/tok`) and **`25.62 → 13.54 Gbps`** (`128 KB/tok`, unlocks 25 GbE).
 
 ### 3. End-to-End Same-Host Validation: Transport Overhead Is the Make-or-Break Wall (Option A v1/v2)
 

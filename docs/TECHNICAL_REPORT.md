@@ -139,8 +139,18 @@ The policy engine generates validated per-role sizing flags for **vLLM** and **S
   - **`MooncakeConnector`:** unavailable in `vllm 0.11.0` (`ModuleNotFoundError`).
 * **Hard systems budget derived:** At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. For `L40S → RTX 3090` `(4096, 64)` tight SLO to beat `Aggregated` at `25 Gbps`, **non-wire handoff overhead must remain `< ~100 ms`** (`< 50 ms` target; at `≥ 200 ms`, `Aggregated` wins even at infinite bandwidth).
 
+### Step 2: Single-Version Pinned `vLLM 0.12.0` Refresh (`RTX 5090`, `L40S`, `RTX 3090`, `L=512..8192`)
+* Pinned digest `vllm/vllm-openai@sha256:6766ce0c459e24b76f3e9ba14ffc0442131ef4248c904efdcbf0d89e38be01fe` (`torch 2.9.0+cu129`, CUDA 12.9, `sm_120`/`sm_89`/`sm_86`, `max_model_len=9216`, `--include-8192`, `bfloat16`, `~$0.955` incl. aborted early pulls; `H100 SXM` skipped at `$2.80–$3.40/hr` live).
+* **Version reproducibility:** `v0.8.5` → `v0.12.0` moved `RTX 3090` and `L40S` prefill/decode curves by only **`~1–5%`** (`L40S L=4096`: `3.12 → 3.21 req/s`, `D c=1`: `37.7 → 38.2 tok/s`).
+* **Architectural finding (`RTX 5090`, `$0.590/hr`, 32 GB GDDR7, `kv=234,528`):** `5090` matched `L40S` (`$0.734/hr`) on prefill (`L=4096`: `3.23 vs 3.21 req/s`; `L=8192`: `1.51 vs 1.51 req/s`) while beating `L40S` strongly on decode (`L=512 c=1`: `87.1 vs 46.6 tok/s`, `1.87×`; `L=8192 c=1`: `45.4 vs 30.9 tok/s`, `1.47×`).
+* **How `5090` changes the thesis boundary (strictly within `v0.12.0`, `per_prefill_replica`, `max_err=1` restoring `l40s_v012 D(4096,1)` `31/32` OK):**
+  - **`L40S` vs `RTX 5090`:** `Hetero` never wins (`Break-Even BW = Never`).
+  - **`(4096, 64)` tight (`25 Gbps`):** **`Homo-Disagg 5090 → 5090`** hits **`2.38 req/s/$`** (`1:1.30` scaled, `2:3` discrete `2.19`, `1:1` `2.10`), beating **`H:(5090 → 3090)`** (`1.88` scaled, `1:4.66`, `1:4` discrete `1.78`, `H adv = -20.8%`) and **`H:(L40S → 3090)`** (`1.73` scaled, `1:4.63`, `+110.9%` vs `D:L40S→L40S` `0.822`). `H:(5090 → 3090)` flips ahead only below `~$0.165/hr` for `RTX 3090`.
+  - **`(8192, 64)` balanced (`25 Gbps`, `150.3 ms` wire floor):** **`H:(5090 → 3090)`** narrowly wins at **`1.35 req/s/$`** (`1:2.18` scaled, `1:2` discrete `1.29`, `1:1` `0.83`) vs `D:(5090 → 5090)` (`1.26` scaled, `1:1` discrete `1.24`), **`+7.1%` scaled / `+3.6%` discrete** (`BE = 11.21 Gbps`; non-wire overhead ceiling `~185 ms`). Under `tight` (`TTFT ≤ 500 ms`), `(8192, 64)` is infeasible on all 3 GPUs (`~663 ms` pure prefill).
+  - **FP8 sensitivity @ `(8192, 64)` balanced (`5090 → 3090`):** `1.95×` (`10 ms` codec) cuts BE from `11.21 → 5.93 Gbps` (`56 KB/tok`) and `25.62 → 13.54 Gbps` (`128 KB/tok`).
+
 ### Total Cloud Spend & Reproducibility
-* Total December 2026 Vast.ai spend (4 Option B runs + 3 aborted attempts + Option A v1 + Option A v2): **`~$1.68`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
+* Total December 2026 Vast.ai spend (Option B `v0.8.5` + Option A v1/v2 + Step 2 `v0.12.0` + aborted pulls): **`~$2.64`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
 
 ---
 

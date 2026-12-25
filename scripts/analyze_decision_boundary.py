@@ -73,8 +73,16 @@ def render_heatmap(
         for j, pt in enumerate(row):
             mat[i, j] = cat_to_idx[pt.winner_category]
 
-    fig, ax = plt.subplots(figsize=(max(8, 1.3 * len(bws) + 2), max(4.5, 0.9 * len(workloads) + 1.8)))
+    fig, ax = plt.subplots(figsize=(max(10, 1.85 * len(bws) + 2.2), max(5.2, 1.05 * len(workloads) + 1.8)))
     ax.imshow(mat, cmap=cmap, vmin=0, vmax=3, aspect="auto")
+
+    def _short_gpu(name: str) -> str:
+        return (
+            name.replace("_v012", "")
+            .replace("rtx", "")
+            .replace("a100_40gb", "a100")
+            .upper()
+        )
 
     for i, row in enumerate(grid):
         for j, pt in enumerate(row):
@@ -82,8 +90,16 @@ def render_heatmap(
                 txt = "N/A"
             else:
                 adv = f"{pt.hetero_advantage_pct:+.1f}%" if pt.hetero_advantage_pct is not None else "H-only"
-                short_w = pt.winner.replace("Hetero-Disagg ", "H:").replace("Homo-Disagg ", "D:").replace("Aggregated ", "A:")
                 win_ev = next((e for e in pt.evaluations if e.name == pt.winner), None)
+                if win_ev:
+                    if win_ev.category == "aggregated":
+                        short_w = f"A:{_short_gpu(win_ev.prefill_gpu)}"
+                    elif win_ev.category == "homo_disagg":
+                        short_w = f"D:{_short_gpu(win_ev.prefill_gpu)}→{_short_gpu(win_ev.decode_gpu)}"
+                    else:
+                        short_w = f"H:{_short_gpu(win_ev.prefill_gpu)}→{_short_gpu(win_ev.decode_gpu)}"
+                else:
+                    short_w = pt.winner
                 if win_ev and win_ev.is_scaled_continuous_estimate:
                     p11 = f"{win_ev.single_pair_1p1d_gpd:.2f}" if win_ev.single_pair_1p1d_gpd is not None else "-"
                     txt = (
@@ -92,7 +108,7 @@ def render_heatmap(
                     )
                 else:
                     txt = f"{short_w}\n{pt.winner_goodput_per_dollar:.2f} req/s/$\n(H vs best: {adv})"
-            ax.text(j, i, txt, ha="center", va="center", fontsize=7.5, color="#111111", fontweight="bold")
+            ax.text(j, i, txt, ha="center", va="center", fontsize=7.8, color="#111111", fontweight="bold")
 
     ax.set_xticks(range(len(bws)))
     ax.set_xticklabels([f"{bw:g} Gbps" for bw in bws])
@@ -126,6 +142,17 @@ def apply_decode_rate_mode(profile: GPUProfile, mode: str) -> GPUProfile:
     return profile.model_copy(update={"decode_curve": updated})
 
 
+def apply_max_errors_filter(profile: GPUProfile, max_errors: int) -> GPUProfile:
+    """Optionally treat up to max_errors transient client flakes as non-fatal for sensitivity."""
+    if max_errors <= 0:
+        return profile
+    return profile.model_copy(update={
+        "prefill_curve": [p.model_copy(update={"errors": 0}) if p.errors <= max_errors else p for p in profile.prefill_curve],
+        "decode_curve": [d.model_copy(update={"errors": 0}) if d.errors <= max_errors else d for d in profile.decode_curve],
+        "aggregated_curve": [a.model_copy(update={"errors": 0}) if a.errors <= max_errors else a for a in profile.aggregated_curve],
+    })
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyze Option B goodput/$ decision boundary")
     parser.add_argument("--gpu-a", required=True, help="Path to GPU A profile JSON")
@@ -150,12 +177,20 @@ def main() -> None:
     parser.add_argument("--decode-rate-mode", default="pure_p95", choices=["raw", "pure_p95", "pure_p50"],
                         help="Use prefill-free c/tpot_p95 (recommended for --quick output_len=64) or raw")
     parser.add_argument("--no-link-cap", action="store_true")
+    parser.add_argument("--max-errors-per-point", type=int, default=0,
+                        help="Optional sensitivity override (default 0 strict; e.g. 1 to keep 31/32 points with 0 HTTP errors)")
     parser.add_argument("--output-json", required=True)
     parser.add_argument("--output-plot", default=None)
     args = parser.parse_args()
 
-    gpu_a = apply_decode_rate_mode(GPUProfile.from_json(args.gpu_a), args.decode_rate_mode)
-    gpu_b = apply_decode_rate_mode(GPUProfile.from_json(args.gpu_b), args.decode_rate_mode)
+    gpu_a = apply_max_errors_filter(
+        apply_decode_rate_mode(GPUProfile.from_json(args.gpu_a), args.decode_rate_mode),
+        args.max_errors_per_point,
+    )
+    gpu_b = apply_max_errors_filter(
+        apply_decode_rate_mode(GPUProfile.from_json(args.gpu_b), args.decode_rate_mode),
+        args.max_errors_per_point,
+    )
     if args.cost_a is not None:
         gpu_a = gpu_a.with_cost(args.cost_a)
     if args.cost_b is not None:
@@ -241,6 +276,7 @@ def main() -> None:
             else "discrete_integer_pool_ratios"
         ),
         "decode_rate_mode": args.decode_rate_mode,
+        "max_errors_per_point": args.max_errors_per_point,
         "workloads": workloads,
         "bandwidths_gbps": bws,
         "grid": [[pt.model_dump() for pt in row] for row in grid],
@@ -250,11 +286,12 @@ def main() -> None:
     console.print(f"[green]Saved JSON report:[/green] {out_json}")
 
     if args.output_plot:
+        err_tag = f" | max_err={args.max_errors_per_point}" if args.max_errors_per_point > 0 else ""
         title = (
             f"{gpu_a.gpu_label} (${gpu_a.cost_per_hour_usd:.3f}/hr) vs "
             f"{gpu_b.gpu_label} (${gpu_b.cost_per_hour_usd:.3f}/hr) — "
             f"{slo.name} SLO (TTFT≤{slo.ttft_slo_ms:g}ms, TPOT≤{slo.tpot_slo_ms:g}ms) | "
-            f"KV={kv_bpt//1024}KB/tok | {mode_label} | {args.link_scope}"
+            f"KV={kv_bpt//1024}KB/tok | {mode_label} | {args.link_scope}{err_tag}"
         )
         render_heatmap(grid, workloads, bws, title, Path(args.output_plot))
         console.print(f"[green]Saved heatmap PNG:[/green] {args.output_plot}")
