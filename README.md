@@ -134,18 +134,24 @@ Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real
 
 `L40S` beat `A100` at prefill at lower cost, yet lost even to `RTX 4090` at low-batch decode.
 
-### 2. Decision Boundary (6 Placements × 3 SLO Tiers, `pure_p95` Decode Model)
+### 2. Decision Boundary (6 Placements × 3 SLO Tiers, `pure_p95` Decode Model, Continuous Scaled Cap/$)
+
+> **Reporting note:** Continuous-mode figures below (`goodput_per_dollar`) are **scaled capacity-per-dollar predictions** assuming an optimally balanced `P:D` ratio (`per_prefill_replica` link cap). They are **not** what a single `1P:1D` pair delivers — for example, `L40S → RTX 3090` at `(4096, 64)` tight / `25 Gbps` predicts **`1.96 req/s/$` at `1:4.37`**, **`1.90 req/s/$` at discrete `1:4`**, and only **`0.92 req/s/$` at `1:1`** (below `Aggregated L40S` at `0.93 req/s/$`).
 
 * **Balanced (`TTFT ≤ 1s, TPOT ≤ 50ms p95`) & Relaxed (`TTFT ≤ 2.5s, TPOT ≤ 100ms p95`):** **`Aggregated` wins 22 / 24 cells per tier** (confirming TaiChi: don't blindly disaggregate). Only narrow Hetero win: `L40S → A100` (`+1.8%` to `+3.4%`).
 * **Tight (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`) + long context `(4096, 64)`:**
   * `≤ 10.4 Gbps`: **`Aggregated` wins** (KV transfer breaks the `500 ms` TTFT budget).
-  * **`> 10.4 Gbps`:** **`L40S → RTX 3090`** hits **`1.96 req/s/$` (`+76.3%` vs best non-hetero; `+123.3%` at median Vast.ai prices)**; **`L40S → RTX 4090`** hits **`1.90 req/s/$` (`+71.3%`)**; **`L40S → A100`** hits **`2.25 req/s/$` (`+4.7%`)**.
+  * **`> 10.4 Gbps`:** **`L40S → RTX 3090`** predicts **`1.96 req/s/$` continuous scaled (`1:4.37`, `+76.3%` vs best non-hetero; `1:4` discrete `1.90`; `1:1` `0.92`; `+123.3%` at median Vast.ai prices)**; **`L40S → RTX 4090`** predicts **`1.90 req/s/$` (`+71.3%`)**; **`L40S → A100`** predicts **`2.25 req/s/$` (`+4.7%`)**.
   * Heatmap: [`benchmarks/boundary_l40s_vs_rtx3090_tight.png`](benchmarks/boundary_l40s_vs_rtx3090_tight.png)
 * **KV-Size & FP8 Wire Sensitivity (`L40S → RTX 3090`, `(4096, 64)` tight):** FP8 (`1.95×`, `10 ms` codec) lowers break-even bandwidth from **`10.41 → 5.65 Gbps`** on `Qwen2.5-7B` (`56 KB/tok`, unlocks 10 GbE) and from **`23.79 → 12.92 Gbps`** on a `Llama-3.1-8B`-like cache (`128 KB/tok`, unlocks 25 GbE).
 
 ### 3. End-to-End Same-Host Validation: Transport Overhead Is the Make-or-Break Wall (Option A v1/v2)
 
-On **`2× A100-PCIE-40GB` (`24.3 GB/s` PCIe, `9.7 ms` pure wire time for `234.9 MB` 4k KV)**, both connectors passed coherence checks (`"The capital city of France is"` → `" Paris. It is located in the northern"`) and eliminated prefill jitter (`TPOT p95`: **`13.6–14.9 ms`** vs `18.5 ms` `Agg-2` V0), and zero-prefill decode beat Option B's `pure_p95` by `+22–26%` (`829.6 tok/s` at `L=1024, c=32`). However, **non-wire handoff overhead killed the end-to-end TTFT win**:
+On **`2× A100-PCIE-40GB` (`24.3 GB/s` PCIe, `9.7 ms` pure wire time for `234.9 MB` 4k KV)**, both connectors passed coherence checks (`"The capital city of France is"` → `" Paris. It is located in the northern"`) and zero-prefill decode beat Option B's `pure_p95` by `+22–26%` (`829.6 tok/s` at `L=1024, c=32`). Within-version TPOT p95 comparisons at `(4096, 64), λ=0.5`:
+* **`vLLM 0.8.5` V0:** `PyNccl` **`14.9 ms`** vs `Agg-2` V0 **`18.5 ms`** (`-19%`)
+* **`vLLM 0.11.0` V1:** `NIXL` **`13.6 ms`** vs `Agg-2` V1 **`13.7 ms`** (effectively tied)
+
+In **both** versions, **non-wire handoff overhead pushed TTFT past the `500 ms` SLO**:
 
 | System | `(4096, 64)` `λ=0.5` TTFT p95 | Handoff (`H`) | TPOT p95 | `(4096, 64)` Best `req_gp/$` | `(1024, 128)` Best `req_gp/$` |
 |---|---:|---:|---:|---:|---:|
@@ -154,7 +160,7 @@ On **`2× A100-PCIE-40GB` (`24.3 GB/s` PCIe, `9.7 ms` pure wire time for `234.9 
 | **`1P → 1D PyNccl` V0 (`v0.8.5`)** | `882.4 ms` (`544 + 336`) | **`336.1 ms`** | `14.9 ms` | `0.48` (`tail=False`) | *(OOM @ `λ=3.0`)* |
 | **`1P → 1D NIXL` V1 (`v0.11.0`, default UCX)** | `7,281.6 ms` (`420 + 6,909`) | **`6,908.9 ms`** | **`13.6 ms`** | `0.00` (`tail=False`) | `1.12` (`tail`: `1.00` @ `λ=1.0`) |
 
-*Sensitivity takeaway:* For **`L40S → RTX 3090`** at `(4096, 64)` tight SLO (25 Gbps), **non-wire handoff overhead must stay below `~100 ms`** (`≤ 20–50 ms` ideally); above `~180–200 ms`, `Aggregated` wins even at infinite bandwidth. (`MooncakeConnector` was not exposed in `vllm 0.11.0`.)
+*Sensitivity takeaway:* At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. For **`L40S → RTX 3090`** at `(4096, 64)` tight SLO (25 Gbps), **non-wire handoff overhead must stay below `~100 ms`** (`< 50 ms` target; above `~180–200 ms`, `Aggregated` wins even at infinite bandwidth). (`MooncakeConnector` was not exposed in `vllm 0.11.0`.)
 
 ---
 

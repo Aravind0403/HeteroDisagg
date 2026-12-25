@@ -83,7 +83,15 @@ def render_heatmap(
             else:
                 adv = f"{pt.hetero_advantage_pct:+.1f}%" if pt.hetero_advantage_pct is not None else "H-only"
                 short_w = pt.winner.replace("Hetero-Disagg ", "H:").replace("Homo-Disagg ", "D:").replace("Aggregated ", "A:")
-                txt = f"{short_w}\n{pt.winner_goodput_per_dollar:.2f} req/s/$\n(H vs best: {adv})"
+                win_ev = next((e for e in pt.evaluations if e.name == pt.winner), None)
+                if win_ev and win_ev.is_scaled_continuous_estimate:
+                    p11 = f"{win_ev.single_pair_1p1d_gpd:.2f}" if win_ev.single_pair_1p1d_gpd is not None else "-"
+                    txt = (
+                        f"{short_w}\n{pt.winner_goodput_per_dollar:.2f} req/s/$ ({win_ev.pool_ratio})\n"
+                        f"1:1={p11} | H:{adv}"
+                    )
+                else:
+                    txt = f"{short_w}\n{pt.winner_goodput_per_dollar:.2f} req/s/$\n(H vs best: {adv})"
             ax.text(j, i, txt, ha="center", va="center", fontsize=7.5, color="#111111", fontweight="bold")
 
     ax.set_xticks(range(len(bws)))
@@ -137,6 +145,8 @@ def main() -> None:
     parser.add_argument("--codec-overhead-ms", type=float, default=0.0)
     parser.add_argument("--fixed-overhead-ms", type=float, default=1.0)
     parser.add_argument("--ratio-mode", default="continuous", choices=["continuous", "discrete"])
+    parser.add_argument("--link-scope", default="per_prefill_replica", choices=["per_prefill_replica", "shared_pool"],
+                        help="Network cap topology applied identically in continuous and discrete modes")
     parser.add_argument("--decode-rate-mode", default="pure_p95", choices=["raw", "pure_p95", "pure_p50"],
                         help="Use prefill-free c/tpot_p95 (recommended for --quick output_len=64) or raw")
     parser.add_argument("--no-link-cap", action="store_true")
@@ -173,6 +183,7 @@ def main() -> None:
                 codec_overhead_ms=args.codec_overhead_ms,
                 fixed_handoff_overhead_ms=args.fixed_overhead_ms,
                 enforce_link_capacity=not args.no_link_cap,
+                link_scope=args.link_scope,
             )
             pt = evaluate_pair_point(
                 gpu_a=gpu_a,
@@ -188,12 +199,13 @@ def main() -> None:
         grid.append(row)
 
     # Rich summary table
+    mode_label = "continuous scaled cap/$" if args.ratio_mode == "continuous" else "discrete pool"
     table = Table(
         title=(
             f"Decision Boundary: {gpu_a.gpu_label} (${gpu_a.cost_per_hour_usd:.3f}/hr) vs "
             f"{gpu_b.gpu_label} (${gpu_b.cost_per_hour_usd:.3f}/hr) | "
             f"SLO={slo.name} (TTFT<={slo.ttft_slo_ms:g}ms, TPOT<={slo.tpot_slo_ms:g}ms {slo.metric}) | "
-            f"KV={kv_bpt//1024}KB/tok | mode={args.ratio_mode}"
+            f"KV={kv_bpt//1024}KB/tok | {mode_label} | link={args.link_scope}"
         )
     )
     table.add_column("Workload", style="cyan")
@@ -222,6 +234,12 @@ def main() -> None:
         "compression_ratio": args.compression_ratio,
         "codec_overhead_ms": args.codec_overhead_ms,
         "ratio_mode": args.ratio_mode,
+        "link_scope": args.link_scope,
+        "estimate_semantics": (
+            "continuous_scaled_capacity_per_dollar (NOT single 1P:1D pair rate; see single_pair_1p1d_gpd)"
+            if args.ratio_mode == "continuous"
+            else "discrete_integer_pool_ratios"
+        ),
         "decode_rate_mode": args.decode_rate_mode,
         "workloads": workloads,
         "bandwidths_gbps": bws,
@@ -236,7 +254,7 @@ def main() -> None:
             f"{gpu_a.gpu_label} (${gpu_a.cost_per_hour_usd:.3f}/hr) vs "
             f"{gpu_b.gpu_label} (${gpu_b.cost_per_hour_usd:.3f}/hr) — "
             f"{slo.name} SLO (TTFT≤{slo.ttft_slo_ms:g}ms, TPOT≤{slo.tpot_slo_ms:g}ms) | "
-            f"KV={kv_bpt//1024}KB/tok | {args.ratio_mode}"
+            f"KV={kv_bpt//1024}KB/tok | {mode_label} | {args.link_scope}"
         )
         render_heatmap(grid, workloads, bws, title, Path(args.output_plot))
         console.print(f"[green]Saved heatmap PNG:[/green] {args.output_plot}")

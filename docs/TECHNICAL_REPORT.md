@@ -126,18 +126,18 @@ The policy engine generates validated per-role sizing flags for **vLLM** and **S
 
 ### Option B: 4-GPU Single-Node `vLLM 0.8.5` Profiling (`Qwen2.5-7B-Instruct`, `bfloat16`)
 * **Hardware-phase split measured:** `L40S` (`$0.534/hr`, `460,784` KV tokens) outperformed `A100-PCIE-40GB` (`$0.593/hr`, `378,256` KV tokens) on prefill (`27.74` vs `26.66 req/s` at `L=512`; `318.5 ms` vs `323.6 ms` TTFT p95 at `L=4096`), yet trailed both `A100` (`70.6 tok/s`) and `RTX 4090` (`55.4 tok/s`) on low-batch decode (`46.4 tok/s`).
-* **TaiChi-style decision boundary (6 placements × 3 SLO tiers, `pure_p95` decode):**
+* **TaiChi-style decision boundary (6 placements × 3 SLO tiers, `pure_p95` decode, continuous scaled cap/$ with `per_prefill_replica` link cap):**
   - **Balanced & Relaxed SLOs:** `Aggregated` won **22 / 24 cells per tier** (cheap single-GPU `RTX 3090`/`4090` reached `6.12–8.81 req/s/$`). Only Hetero win: `L40S → A100` (`+1.8%` to `+3.4%`).
-  - **Tight SLO (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`), long context `(4096, 64)`:** Below `10.41 Gbps`, `Aggregated` won. Above `10.41 Gbps`, **`L40S → RTX 3090`** reached **`1.96 req/s/$` (`+76.3%`; `+123.3%` at median Vast.ai prices)** and **`L40S → RTX 4090`** reached **`1.90 req/s/$` (`+71.3%`)**.
+  - **Tight SLO (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`), long context `(4096, 64)`:** Below `10.41 Gbps`, `Aggregated` won. Above `10.41 Gbps`, **`L40S → RTX 3090`** predicts **`1.96 req/s/$` continuous scaled (`1:4.37` ratio, `+76.3%`; discrete `1:4` = `1.90`, single pair `1:1` = `0.92` vs `Agg L40S` `0.93`; `+123.3%` at median Vast.ai prices)** and **`L40S → RTX 4090`** predicts **`1.90 req/s/$` (`+71.3%`)**.
 * **KV-size & FP8 sensitivity (`L40S → RTX 3090`, `(4096, 64)` tight):** FP8 wire compression (`1.95×`, `10 ms` codec) lowers break-even bandwidth from **`10.41 → 5.65 Gbps`** (`Qwen2.5-7B`, `56 KB/tok`, unlocking 10 GbE) and from **`23.79 → 12.92 Gbps`** (`128 KB/tok` Llama-3.1-8B-like cache, unlocking 25 GbE).
 
 ### Option A v1 & v2: Same-Host `2× A100-PCIE-40GB` End-to-End Validation (`24.3 GB/s` PCIe)
-* **Decode benefits confirmed:** Both `PyNcclConnector` V0 (`v0.8.5`) and `NixlConnector` V1 (`v0.11.0`) passed real-prompt coherence checks and eliminated prefill-decode interference (`TPOT p95`: `13.6–14.9 ms` vs `18.5 ms` `Agg-2` V0 at `(4096, 64), λ=0.5`). Zero-prefill decode reached `829.6 tok/s` at `L=1024, c=32` (`+26%` above Option B's conservative `pure_p95`).
+* **Decode benefits (within-version comparisons):** Both `PyNcclConnector` V0 (`v0.8.5`) and `NixlConnector` V1 (`v0.11.0`) passed real-prompt coherence checks. At `(4096, 64), λ=0.5`: `PyNccl` V0 achieved **`14.9 ms` TPOT p95 vs `18.5 ms` `Agg-2` V0** (`-19%`); `NIXL` V1 achieved **`13.6 ms` vs `13.7 ms` `Agg-2` V1** (effectively tied). Zero-prefill decode reached `829.6 tok/s` at `L=1024, c=32` (`+26%` above Option B's conservative `pure_p95`).
 * **Transport overhead dominated TTFT in unprivileged containers:** On `24.3 GB/s` PCIe (`9.7 ms` pure wire time for `234.9 MB` 4k KV):
   - **`PyNcclConnector` V0:** `336.1 ms` handoff (`L=4096, λ=0.5`), pushing TTFT p95 to `882.4 ms` vs `Agg-2` V0 `398.0 ms` (and OOM at `λ=3.0` from `0.85` mem util + `5 GB` external buffer).
   - **`NixlConnector` V1 (default `UCX_NET_DEVICES=all`):** `6,908.9 ms` p95 handoff (`0.45–2.1 Gbps` effective, consistent with UCX fallback rather than PCIe `cuda_ipc`), pushing TTFT p95 to `7,281.6 ms` vs `Agg-2` V1 `395.5 ms` (`4.64 req/s/$` on `(1024, 128)` balanced).
   - **`MooncakeConnector`:** unavailable in `vllm 0.11.0` (`ModuleNotFoundError`).
-* **Hard systems budget derived:** For `L40S → RTX 3090` `(4096, 64)` tight SLO to beat `Aggregated` at `25 Gbps`, **non-wire handoff overhead must remain `< ~100 ms`** (`≤ 20–50 ms` ideally); at `≥ 200 ms`, `Aggregated` wins even at infinite bandwidth.
+* **Hard systems budget derived:** At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. For `L40S → RTX 3090` `(4096, 64)` tight SLO to beat `Aggregated` at `25 Gbps`, **non-wire handoff overhead must remain `< ~100 ms`** (`< 50 ms` target; at `≥ 200 ms`, `Aggregated` wins even at infinite bandwidth).
 
 ### Total Cloud Spend & Reproducibility
 * Total December 2026 Vast.ai spend (4 Option B runs + 3 aborted attempts + Option A v1 + Option A v2): **`~$1.68`**, zero orphaned instances (`vastai show instances --raw` → `[]`).

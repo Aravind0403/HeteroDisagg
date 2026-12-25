@@ -71,7 +71,9 @@ Exact values from `benchmarks/option_b_*_qwen7b.json` (`bfloat16`, `max_model_le
 
 **Key empirical observation:** `L40S` beat `A100-PCIE-40GB` at prefill (`27.74` vs `26.66 rps` at `L=512`, `318.5 ms` vs `323.6 ms` TTFT at `L=4096`) at lower cost (`$0.534` vs `$0.593/hr`), while losing even to `RTX 4090` at low-batch decode (`46.4` vs `55.4` vs `70.6 tok/s`).
 
-### Decision-Boundary Matrix (`pure_p95`, 25 Gbps, `KV=56 KB/tok`, continuous optimal `P:D` ratio)
+### Decision-Boundary Matrix (`pure_p95`, 25 Gbps, `KV=56 KB/tok`, continuous scaled cap/$, `per_prefill_replica` link cap)
+
+> Continuous-mode figures are **scaled capacity-per-dollar predictions** assuming an optimally balanced `P:D` ratio, **not** what a single `1P:1D` pair delivers. At `(4096, 64)` tight / `25 Gbps`, `L40S → RTX 3090` yields **`1.96 req/s/$` (`1:4.37` scaled)**, **`1.90 req/s/$` (`1:4` discrete, `$1.502/hr`)**, and **`0.92 req/s/$` (`1:1` single pair, `$0.776/hr` — below `Agg L40S` `0.93 req/s/$`)**.
 
 - **Balanced (`TTFT ≤ 1000ms, TPOT ≤ 50ms p95`) & Relaxed (`TTFT ≤ 2500ms, TPOT ≤ 100ms p95`):**
   - `Aggregated` won **22 / 24** pair×workload cells per tier (`RTX 3090`/`4090` hit `6.12–8.81 req/s/$` without transfer or pool-imbalance cost).
@@ -79,7 +81,7 @@ Exact values from `benchmarks/option_b_*_qwen7b.json` (`bfloat16`, `max_model_le
 - **Tight (`TTFT ≤ 500ms, TPOT ≤ 30ms p95`) on long context `(4096, 64)`:**
   - `≤ 10.4 Gbps`: `Aggregated` wins (KV transfer of `234.9 MB` + `L40S` `318.5 ms` prefill breaks `500 ms` TTFT).
   - **`> 10.4 Gbps`:**
-    - **`L40S → RTX 3090`:** **`1.96 req/s/$` (`+76.3%` vs best non-hetero, BE `10.409 Gbps`)** — [`boundary_l40s_vs_rtx3090_tight.png`](../benchmarks/boundary_l40s_vs_rtx3090_tight.png)
+    - **`L40S → RTX 3090`:** **`1.96 req/s/$` (`1:4.37` scaled, `+76.3%` vs best non-hetero; `1:4` = `1.90`; `1:1` = `0.92`; BE `10.409 Gbps`)** — [`boundary_l40s_vs_rtx3090_tight.png`](../benchmarks/boundary_l40s_vs_rtx3090_tight.png)
     - **`L40S → RTX 4090`:** **`1.90 req/s/$` (`+71.3%`, BE `10.409 Gbps`)** — [`boundary_l40s_vs_rtx4090_tight.png`](../benchmarks/boundary_l40s_vs_rtx4090_tight.png)
     - **`L40S → A100 40GB`:** **`2.25 req/s/$` (`+4.7%`, BE `10.409 Gbps`)** — [`boundary_l40s_vs_a100_tight.png`](../benchmarks/boundary_l40s_vs_a100_tight.png)
   - Neither `RTX 4090` (`512.9 ms` TTFT) nor `RTX 3090` (`873.1 ms` TTFT) meets `500 ms` TTFT alone at `L=4096`.
@@ -141,11 +143,14 @@ Both runs executed on Vast.ai offer `id=52618402` (`$1.180/hr`, Estonia, EE) usi
 | | `Agg-2` V1 (`v0.11.0`) | `5.48` | `158.4 ms` | `19.9 ms` | **True** (`4.64`) | **`4.64`** | `0` |
 | | `1P→1D NIXL` V1 (default UCX) | `2.56` | `16892.4 ms` (`204.0 + 16812.4`) | **`17.9 ms`** | False | `0.14` | `0` |
 
-*Root causes observed:*
+*Root causes & within-version TPOT comparisons:*
+- **Within-version TPOT p95 at `(4096, 64), λ=0.5`:** `vLLM 0.8.5` V0: `PyNccl` **`14.9 ms`** vs `Agg-2` V0 **`18.5 ms`** (`-19%`); `vLLM 0.11.0` V1: `NIXL` **`13.6 ms`** vs `Agg-2` V1 **`13.7 ms`** (effectively tied). Both disaggregated runs missed the `500 ms` TTFT SLO due to handoff overhead.
 - **`PyNcclConnector` V0 OOM at `λ=3.0` (`4096, 64`):** `gpu_memory_utilization=0.85` + `5 GB` `kv_buffer_size` outside PagedAttention pool hit `39.26 / 39.49 GiB`.
 - **`NixlConnector` V1 slow handoff (`0.45–2.1 Gbps` effective vs `24.3 GB/s` PCIe):** launched with default `UCX_NET_DEVICES=all` (no pinned `UCX_TLS=cuda_ipc,cuda_copy,sm`) inside unprivileged Docker; cross-process `cuda_ipc`/GPUDirect did not deliver PCIe speed, falling back to slow host-staged transport while still preserving flat `13.6–17.9 ms` decode TPOT.
 
-### Real Handoff Overhead Ceiling (`L40S → RTX 3090`, `(4096, 64)` tight SLO)
+### Real Non-Wire Handoff Overhead Ceiling (`L40S → RTX 3090`, `(4096, 64)` tight SLO)
+
+> At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. Gate target for Step 3: **`< 50 ms` non-wire overhead** (review gate: **`< 100 ms` non-wire overhead**), verifying transport path from backend logs.
 
 | Non-Wire Handoff Overhead | Break-Even BW | Winner @ 25 Gbps | Margin |
 |---|---:|---|---:|
@@ -167,9 +172,9 @@ Both runs executed on Vast.ai offer `id=52618402` (`$1.180/hr`, Estonia, EE) usi
 
 ---
 
-## 7. Open Next Steps (If Continuing)
+## 7. Next Staged Protocol
 
-1. **Test tuned `UCX_TLS=cuda_ipc,cuda_copy,sm` / `--ipc=host` / SGLang Mooncake on bare-metal or real VPC nodes** to confirm hitting `< 50 ms` handoff at `L=4096`.
-2. **Real cross-node heterogeneous run (`Option C`)**: `L40S → RTX 3090` (or `L40S → RTX 4090`) on a real `≥ 10–25 Gbps` VPC/private LAN (gated on `iperf3` before starting models).
-3. **GPU-kernel FP8 codec (`Option D`)**: verify whether fused CUDA/Triton FP8 block quantization keeps `235 MB` 4k KV codec latency under `10–30 ms` (needed to pull `128 KB/tok` models into 25 GbE).
-4. **Long-run `output_len=128+`, `n=100+`** sweep for publication-grade p99 tails.
+1. **Single-version CUDA 12.8+ `vLLM` refresh (pinned `@sha256` digest):** reprofile `RTX 3090`, `L40S`, and add **`RTX 5090`** (plus `H100 SXM` if live quote fits budget — currently `~$1.73/hr` low / `$2.36/hr` median, i.e., `~$0.58–$0.98` for 20–25 min before setup). Add **`8192`-token prompts** with `--max-model-len >= max_prompt + max_output` (e.g., `9216`). Recompute every pool ratio from measured data (do not assume `1:2` for 5090).
+2. **Connector transport gate:** test candidate transport settings (`UCX_TLS=cuda_ipc,cuda_copy,sm`, `--ipc=host`, or SGLang) and **verify the actual backend path** — target **`< 50 ms` non-wire overhead** (`< 100 ms` review gate) at `L=4096`, then re-check the model at the real link rate.
+3. **End-to-end heterogeneous win test (`Option C`):** run the winning balanced physical pool (e.g., `1P:4D` at total hourly cost) on a real private VPC / `≥ 25 Gbps` fabric (gated on `iperf3`) against **both** the best **Aggregated** and best **Homogeneous-Disaggregated** pools under identical workload, SLO, arrival process, pinned software digest, and pricing snapshot.
+4. **Deferred:** `A100 SXM 80GB`, `A40`/`A10G`, larger models (`14B/32B/70B`), Apple Silicon, and AMD ROCm until the core heterogeneous win is empirically tested.

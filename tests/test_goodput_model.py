@@ -128,9 +128,10 @@ def test_discrete_pool_ratio_enforces_link_saturation():
     )
     # 1 Gbps = 125 MB/s; 1024 * 56 KB = 58.72 MB -> link cap ~2.13 req/s
     assert ev.feasible is True
-    assert ev.bottleneck == "link"
+    assert ev.bottleneck == "link_per_prefill"
     assert ev.link_cap_rps is not None
-    assert ev.goodput_rps == pytest.approx(ev.link_cap_rps, rel=1e-3)
+    n_p = int(ev.pool_ratio.split(":")[0])
+    assert ev.goodput_rps == pytest.approx(n_p * ev.link_cap_rps, rel=1e-3)
 
 
 def test_break_even_bandwidth_increases_with_kv_size():
@@ -144,6 +145,63 @@ def test_break_even_bandwidth_increases_with_kv_size():
     )
     assert be_qwen is not None and be_llama is not None
     assert be_llama > be_qwen
+
+
+def test_continuous_per_prefill_link_scope_caps_gpd():
+    """Continuous mode must enforce per-prefill link_cap identically to discrete mode."""
+    gpu_a, gpu_b = _make_profiles()
+    slo = SLOTarget(name="balanced", ttft_slo_ms=1000.0, tpot_slo_ms=50.0, metric="p95")
+    # At 2 Gbps = 250 MB/s, 1024*56KB = 58.72 MB -> link_cap ~4.26 rps < l40s p_cap=12.0 rps
+    ev = evaluate_disaggregated(
+        gpu_a, gpu_b, input_len=1024, output_len=128, slo=slo,
+        network=NetworkModel(link_bandwidth_gbps=2.0, enforce_link_capacity=True, link_scope="per_prefill_replica"),
+        ratio_mode="continuous",
+    )
+    assert ev.feasible is True
+    assert ev.is_scaled_continuous_estimate is True
+    assert ev.bottleneck == "link_per_prefill_balanced"
+    assert ev.link_cap_rps is not None and ev.prefill_cap_rps == pytest.approx(ev.link_cap_rps, rel=1e-3)
+    expected_gpd = 1.0 / (0.60 / ev.link_cap_rps + 0.20 / ev.decode_cap_rps)
+    assert ev.goodput_per_dollar == pytest.approx(expected_gpd, rel=1e-3)
+
+
+def test_shared_pool_link_scope_behavior():
+    """shared_pool caps discrete pool total and labels continuous as unbounded-fabric upper bound."""
+    gpu_a, gpu_b = _make_profiles()
+    slo = SLOTarget(name="balanced", ttft_slo_ms=1000.0, tpot_slo_ms=50.0, metric="p95")
+    net = NetworkModel(link_bandwidth_gbps=1.0, enforce_link_capacity=True, link_scope="shared_pool")
+
+    ev_disc = evaluate_disaggregated(gpu_a, gpu_b, 1024, 128, slo, net, ratio_mode="discrete")
+    assert ev_disc.bottleneck == "link_shared_pool"
+    assert ev_disc.goodput_rps == pytest.approx(ev_disc.link_cap_rps, rel=1e-3)
+
+    ev_cont = evaluate_disaggregated(gpu_a, gpu_b, 1024, 128, slo, net, ratio_mode="continuous")
+    assert "unbounded_pool_fabric_upper_bound" in ev_cont.note
+    assert ev_cont.single_pair_1p1d_gpd is not None and ev_cont.single_pair_1p1d_gpd < ev_cont.goodput_per_dollar
+
+
+def test_single_pair_1p1d_reported_separately_from_continuous_ratio():
+    """Verify L40S->3090 balanced ratio (1:4.37) is distinct from physical 1P:1D."""
+    gpu_a, gpu_b = _make_profiles()
+    slo = SLOTarget(name="balanced", ttft_slo_ms=1000.0, tpot_slo_ms=50.0, metric="p95")
+    ev = evaluate_disaggregated(
+        gpu_a, gpu_b, 1024, 128, slo,
+        NetworkModel(link_bandwidth_gbps=25.0, link_scope="per_prefill_replica"),
+        ratio_mode="continuous",
+    )
+    assert ev.is_scaled_continuous_estimate is True
+    # p_cap=12.0, d_cap=3.75 -> 1P:1D = min(12,3.75)/(0.60+0.20) = 4.6875 vs scaled continuous ~9.68
+    assert ev.single_pair_1p1d_gpd == pytest.approx(3.75 / 0.80, rel=1e-3)
+    assert ev.goodput_per_dollar > ev.single_pair_1p1d_gpd
+
+
+def test_validate_max_model_len_rejects_insufficient_headroom():
+    """An 8192-token prompt plus output tokens must reject max_model_len=8192."""
+    from scripts.profile_single_gpu_vllm import validate_max_model_len
+
+    with pytest.raises(ValueError, match="smaller than max required context"):
+        validate_max_model_len(8192, [4096, 8192], [4096, 8192], 64, [(8192, 64)])
+    assert validate_max_model_len(9216, [4096, 8192], [4096, 8192], 64, [(8192, 64)]) == 8256
 
 
 def test_analyze_cli_end_to_end_with_heatmap(tmp_path: Path):

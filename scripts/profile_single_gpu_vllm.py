@@ -318,6 +318,27 @@ def parse_max_kv_tokens_from_log(log_path: Path) -> Optional[int]:
     return None
 
 
+def validate_max_model_len(
+    max_model_len: int,
+    prefill_lens: List[int],
+    decode_lens: List[int],
+    decode_out: int,
+    agg_workloads: List[Tuple[int, int]],
+) -> int:
+    """Verify max_model_len accommodates prompt + generated output for every workload."""
+    max_required = max(
+        [L + 1 for L in prefill_lens]
+        + [L + decode_out for L in decode_lens]
+        + [L + O for L, O in agg_workloads]
+    )
+    if max_model_len < max_required:
+        raise ValueError(
+            f"max_model_len ({max_model_len}) is smaller than max required context "
+            f"prompt+output ({max_required}). Increase --max-model-len (e.g. >= {((max_required + 1023) // 1024) * 1024})."
+        )
+    return max_required
+
+
 async def run_profile(args: argparse.Namespace) -> Dict[str, Any]:
     kv_bpt, model_geom = get_model_kv_bytes_per_token(args.model, dtype=args.dtype)
     gpu_info = get_gpu_info()
@@ -348,8 +369,18 @@ async def run_profile(args: argparse.Namespace) -> Dict[str, Any]:
         n_agg = 32
         decode_out = 128
 
+    if args.include_8192:
+        prefill_lens.append(8192)
+        decode_lens.append(8192)
+        agg_workloads.append((8192, 64))
+
+    max_required_ctx = validate_max_model_len(
+        args.max_model_len, prefill_lens, decode_lens, decode_out, agg_workloads
+    )
+
     if args.dry_run:
         print(f"[DRY RUN] GPU={gpu_info['gpu_name']} ({gpu_info['vram_gb']} GB) | Model={args.model} | KV={kv_bpt} B/tok")
+        print(f"  max_model_len={args.max_model_len} (max required prompt+output={max_required_ctx})")
         print(f"  Prefill: lens={prefill_lens} concs={prefill_concs} (n={n_prefill})")
         print(f"  Decode:  lens={decode_lens} concs={decode_concs} out={decode_out} (n={n_decode})")
         print(f"  Agg:     workloads={agg_workloads} rates={agg_rates} (n={n_agg})")
@@ -505,6 +536,8 @@ def main() -> None:
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     parser.add_argument("--max-model-len", type=int, default=8192)
+    parser.add_argument("--include-8192", action="store_true",
+                        help="Add 8192-token prompts to prefill/decode/agg grids (requires --max-model-len >= 8256/8320)")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--quick", action="store_true", help="Smaller sweep (~4 min)")
     parser.add_argument("--dry-run", action="store_true", help="Print plan without starting vLLM")

@@ -120,12 +120,21 @@ class SLOTarget(BaseModel):
 
 
 class NetworkModel(BaseModel):
-    """KV transfer timing model (decimal Gbps: 1 Gbps = 1e9 bits/s = 125 MB/s)."""
+    """KV transfer timing model (decimal Gbps: 1 Gbps = 1e9 bits/s = 125 MB/s).
+
+    link_scope defines the physical topology enforced identically in continuous and discrete modes:
+      - "per_prefill_replica": each prefill GPU has its own `link_bandwidth_gbps` egress link
+        (p_cap_eff = min(p_cap, link_cap)).
+      - "shared_pool": all prefill->decode traffic in the cluster shares one `link_bandwidth_gbps`
+        fabric (discrete caps pool total at min(n_p*p_cap, n_d*d_cap, link_cap); continuous reports
+        the unbounded-fabric scaled upper bound and flags the shared-fabric limit explicitly).
+    """
     link_bandwidth_gbps: float = 10.0
     compression_ratio: float = 1.0
     codec_overhead_ms: float = 0.0
     fixed_handoff_overhead_ms: float = 1.0
     enforce_link_capacity: bool = True
+    link_scope: Literal["per_prefill_replica", "shared_pool"] = "per_prefill_replica"
 
     def wire_bytes(self, kv_bytes_per_token: int, input_len: int) -> float:
         return (kv_bytes_per_token * input_len) / max(self.compression_ratio, 1e-9)
@@ -154,6 +163,8 @@ class PlacementEvaluation(BaseModel):
     prefill_cap_rps: Optional[float] = None
     decode_cap_rps: Optional[float] = None
     link_cap_rps: Optional[float] = None
+    single_pair_1p1d_gpd: Optional[float] = None
+    is_scaled_continuous_estimate: bool = False
     kv_transfer_ms: float = 0.0
     bottleneck: str = "none"
     prefill_util: Optional[float] = None
@@ -390,6 +401,7 @@ def evaluate_disaggregated(
     transfer_ms = network.transfer_time_ms(kv_bpt, input_len)
     ttft_budget_ms = slo.ttft_slo_ms - transfer_ms
     link_cap = network.max_link_rps(kv_bpt, input_len) if network.enforce_link_capacity else float("inf")
+    cost_1p1d = prefill_profile.cost_per_hour_usd + decode_profile.cost_per_hour_usd
 
     if ttft_budget_ms <= 0:
         return PlacementEvaluation(
@@ -399,9 +411,11 @@ def evaluate_disaggregated(
             decode_gpu=decode_profile.gpu_label,
             pool_ratio="-",
             goodput_rps=0.0,
-            hourly_cost_usd=round(prefill_profile.cost_per_hour_usd + decode_profile.cost_per_hour_usd, 4),
+            hourly_cost_usd=round(cost_1p1d, 4),
             goodput_per_dollar=0.0,
             link_cap_rps=round(link_cap, 4) if link_cap != float("inf") else None,
+            single_pair_1p1d_gpd=0.0,
+            is_scaled_continuous_estimate=(ratio_mode == "continuous"),
             kv_transfer_ms=round(transfer_ms, 2),
             bottleneck="transfer_exceeds_ttft_slo",
             feasible=False,
@@ -422,32 +436,52 @@ def evaluate_disaggregated(
             decode_gpu=decode_profile.gpu_label,
             pool_ratio="-",
             goodput_rps=0.0,
-            hourly_cost_usd=round(prefill_profile.cost_per_hour_usd + decode_profile.cost_per_hour_usd, 4),
+            hourly_cost_usd=round(cost_1p1d, 4),
             goodput_per_dollar=0.0,
             prefill_cap_rps=round(p_cap, 4),
             decode_cap_rps=round(d_cap, 4),
             link_cap_rps=round(link_cap, 4) if link_cap != float("inf") else None,
+            single_pair_1p1d_gpd=0.0,
+            is_scaled_continuous_estimate=(ratio_mode == "continuous"),
             kv_transfer_ms=round(transfer_ms, 2),
             bottleneck=bn,
             feasible=False,
             note=notes,
         )
 
+    # Always compute the discrete 1P:1D baseline using the exact same link_scope assumption.
+    if network.enforce_link_capacity:
+        rps_1p1d = min(p_cap, d_cap, link_cap)
+    else:
+        rps_1p1d = min(p_cap, d_cap)
+    gpd_1p1d = rps_1p1d / cost_1p1d if cost_1p1d > 0 else 0.0
+
     if ratio_mode == "continuous":
+        if network.enforce_link_capacity and network.link_scope == "per_prefill_replica":
+            p_cap_eff = min(p_cap, link_cap)
+            link_bound = link_cap < p_cap
+        else:
+            p_cap_eff = p_cap
+            link_bound = False
+
         cost_per_rps = (
-            prefill_profile.cost_per_hour_usd / p_cap
+            prefill_profile.cost_per_hour_usd / p_cap_eff
             + decode_profile.cost_per_hour_usd / d_cap
         )
         gpd = 1.0 / cost_per_rps
-        # Ideal P:D ratio normalized to min=1
-        raw_ratio = d_cap / p_cap
+        raw_ratio = d_cap / p_cap_eff
         ratio_str = f"{raw_ratio:.2f}:1" if raw_ratio >= 1 else f"1:{1.0/raw_ratio:.2f}"
-        # Report goodput of a 1-dollar/hr scaled pool or single balanced pair (min(cap_p, cap_d) scaling)
-        goodput_rps = gpd * (prefill_profile.cost_per_hour_usd + decode_profile.cost_per_hour_usd)
-        bn = "balanced_continuous"
-        if network.enforce_link_capacity and link_cap < min(p_cap, d_cap):
-            # Warn via note when a single link would saturate before a 1:1 GPU pair
-            notes = (notes + "; " if notes else "") + f"single_link_cap={link_cap:.2f}rps"
+        # Scaled rate corresponding to a reference hourly budget equal to cost_1p1d
+        # (NOT what 1 physical P + 1 physical D delivers — see single_pair_1p1d_gpd!).
+        goodput_rps = gpd * cost_1p1d
+        bn = "link_per_prefill_balanced" if link_bound else "balanced_continuous"
+        if network.enforce_link_capacity and network.link_scope == "shared_pool" and link_cap < min(p_cap, d_cap):
+            notes = (
+                (notes + "; " if notes else "")
+                + f"unbounded_pool_fabric_upper_bound (shared_pool link_cap={link_cap:.2f}rps)"
+            )
+        elif link_bound:
+            notes = (notes + "; " if notes else "") + f"capped_per_prefill_link={link_cap:.2f}rps"
         return PlacementEvaluation(
             name=name,
             category=category,
@@ -455,11 +489,13 @@ def evaluate_disaggregated(
             decode_gpu=decode_profile.gpu_label,
             pool_ratio=ratio_str,
             goodput_rps=round(goodput_rps, 4),
-            hourly_cost_usd=round(prefill_profile.cost_per_hour_usd + decode_profile.cost_per_hour_usd, 4),
+            hourly_cost_usd=round(cost_1p1d, 4),
             goodput_per_dollar=round(gpd, 4),
-            prefill_cap_rps=round(p_cap, 4),
+            prefill_cap_rps=round(p_cap_eff, 4),
             decode_cap_rps=round(d_cap, 4),
             link_cap_rps=round(link_cap, 4) if link_cap != float("inf") else None,
+            single_pair_1p1d_gpd=round(gpd_1p1d, 4),
+            is_scaled_continuous_estimate=True,
             kv_transfer_ms=round(transfer_ms, 2),
             bottleneck=bn,
             prefill_util=1.0,
@@ -472,18 +508,31 @@ def evaluate_disaggregated(
     ratios = cluster_ratios or DEFAULT_CLUSTER_RATIOS
     best: Optional[PlacementEvaluation] = None
     for n_p, n_d in ratios:
-        p_tot = n_p * p_cap
-        d_tot = n_d * d_cap
-        raw_rps = min(p_tot, d_tot)
-        eff_rps = min(raw_rps, link_cap) if network.enforce_link_capacity else raw_rps
+        if network.enforce_link_capacity and network.link_scope == "per_prefill_replica":
+            p_cap_eff = min(p_cap, link_cap)
+            p_tot = n_p * p_cap_eff
+            d_tot = n_d * d_cap
+            raw_rps = min(n_p * p_cap, d_tot)
+            eff_rps = min(p_tot, d_tot)
+            if eff_rps < raw_rps:
+                bn = "link_per_prefill"
+            elif p_tot <= d_tot:
+                bn = "prefill"
+            else:
+                bn = "decode"
+        else:
+            p_tot = n_p * p_cap
+            d_tot = n_d * d_cap
+            raw_rps = min(p_tot, d_tot)
+            eff_rps = min(raw_rps, link_cap) if network.enforce_link_capacity else raw_rps
+            if eff_rps < raw_rps:
+                bn = "link_shared_pool"
+            elif p_tot <= d_tot:
+                bn = "prefill"
+            else:
+                bn = "decode"
         cost = n_p * prefill_profile.cost_per_hour_usd + n_d * decode_profile.cost_per_hour_usd
         gpd = eff_rps / cost if cost > 0 else 0.0
-        if eff_rps < raw_rps:
-            bn = "link"
-        elif p_tot <= d_tot:
-            bn = "prefill"
-        else:
-            bn = "decode"
         cand = PlacementEvaluation(
             name=name,
             category=category,
@@ -496,10 +545,12 @@ def evaluate_disaggregated(
             prefill_cap_rps=round(p_cap, 4),
             decode_cap_rps=round(d_cap, 4),
             link_cap_rps=round(link_cap, 4) if link_cap != float("inf") else None,
+            single_pair_1p1d_gpd=round(gpd_1p1d, 4),
+            is_scaled_continuous_estimate=False,
             kv_transfer_ms=round(transfer_ms, 2),
             bottleneck=bn,
-            prefill_util=round(eff_rps / p_tot, 3) if p_tot > 0 else 0.0,
-            decode_util=round(eff_rps / d_tot, 3) if d_tot > 0 else 0.0,
+            prefill_util=round(eff_rps / max(n_p * p_cap, 1e-9), 3),
+            decode_util=round(eff_rps / max(n_d * d_cap, 1e-9), 3),
             feasible=eff_rps > 0,
             note=notes,
         )
@@ -521,6 +572,7 @@ def find_break_even_bandwidth_gbps(
     kv_bytes_per_token: Optional[int] = None,
     ratio_mode: Literal["continuous", "discrete"] = "continuous",
     enforce_link_capacity: bool = True,
+    link_scope: Literal["per_prefill_replica", "shared_pool"] = "per_prefill_replica",
     bw_min_gbps: float = 0.1,
     bw_max_gbps: float = 1000.0,
     iterations: int = 24,
@@ -539,6 +591,7 @@ def find_break_even_bandwidth_gbps(
                 codec_overhead_ms=codec_overhead_ms,
                 fixed_handoff_overhead_ms=fixed_handoff_overhead_ms,
                 enforce_link_capacity=enforce_link_capacity,
+                link_scope=link_scope,
             ),
             kv_bytes_per_token=kv_bytes_per_token,
             ratio_mode=ratio_mode,
@@ -635,6 +688,7 @@ def evaluate_pair_point(
             kv_bytes_per_token=kv_bpt,
             ratio_mode=ratio_mode,
             enforce_link_capacity=network.enforce_link_capacity,
+            link_scope=network.link_scope,
         )
 
     return BoundaryPointResult(
