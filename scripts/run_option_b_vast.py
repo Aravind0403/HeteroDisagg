@@ -99,9 +99,10 @@ def find_best_offer(
     min_vram_gb: int = 20,
     prefer_us: bool = False,
 ) -> Dict[str, Any]:
+    # Note: Vast.ai query filter gpu_ram is in GB, while returned JSON gpu_ram is in MB.
     query = (
-        f"rentable=true num_gpus=1 reliability>0.97 inet_down>500 "
-        f"disk_space>={min_disk} gpu_ram>={min_vram_gb * 1024} gpu_name={gpu_name}"
+        f"rentable=true num_gpus=1 reliability>0.97 inet_down>800 "
+        f"disk_space>={min_disk} gpu_ram>={min_vram_gb} gpu_name={gpu_name}"
     )
     rc, out, err = run_cmd(["vastai", "search", "offers", query, "--raw", "--limit", "100"], timeout=30.0)
     if rc != 0:
@@ -111,9 +112,14 @@ def find_best_offer(
         if o.get("rentable") is True
         and o.get("dph_total", 999.0) <= max_price
         and o.get("reliability", 0.0) >= 0.97
+        and o.get("gpu_ram", 0) >= min_vram_gb * 1000
     ]
     if not offers:
         raise RuntimeError(f"No offers found for {gpu_name} <= ${max_price:.3f}/hr (disk>={min_disk}GB, vram>={min_vram_gb}GB)")
+    # Avoid mainland CN to prevent Docker Hub / HuggingFace pull stalls
+    non_cn = [o for o in offers if "CN" not in (o.get("geolocation") or "") and "China" not in (o.get("geolocation") or "")]
+    if non_cn:
+        offers = non_cn
     if prefer_us:
         us = [o for o in offers if "US" in (o.get("geolocation") or "")]
         if us:
