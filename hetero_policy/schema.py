@@ -64,7 +64,7 @@ POPULAR_MODELS = {
         num_layers=28,
         num_attention_heads=28,
         num_kv_heads=4,
-        parameter_count_billions=7.0,
+        parameter_count_billions=7.61,
     ),
     "mistral-7b": ModelMetadata(
         model_name="mistralai/Mistral-7B-Instruct-v0.3",
