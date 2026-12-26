@@ -121,10 +121,11 @@ hetero-plan generate --cluster l40s_and_3090.json --model llama-3-8b --engine sg
 
 > **Thesis Question:** *Under what workload and network conditions does heterogeneous prefill/decode placement improve SLO-compliant throughput per dollar over the best aggregated and homogeneous configurations?*
 
-Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real **`vLLM`** across **`~$2.64` total cloud spend** (all instances verified destroyed), we collected:
+Using **`Qwen/Qwen2.5-7B-Instruct` (`bfloat16`, prefix cache disabled)** in real **`vLLM`** across **`~$3.07` total cloud spend** (all instances verified destroyed), we collected:
 * Four single-GPU **`vLLM 0.8.5`** profiles (**Option B**),
-* Two end-to-end `2× A100-PCIE-40GB` validations (**Option A v1/v2**), and
-* Three single-version pinned **`vLLM 0.12.0`** profiles (`sha256:6766ce0c...`, `torch 2.9.0+cu129`, CUDA 12.9, `max_model_len=9216`, `--include-8192`) adding **`RTX 5090`** (Blackwell `sm_120`).
+* Two end-to-end `2× A100-PCIE-40GB` validations (**Option A v1/v2**),
+* Three single-version pinned **`vLLM 0.12.0`** profiles (`sha256:6766ce0c...`, `torch 2.9.0+cu129`, CUDA 12.9, `max_model_len=9216`, `--include-8192`) adding **`RTX 5090`** (Blackwell `sm_120`), and
+* **Step 3 connector transport gate** (`2× A100-PCIE-40GB`, `v0.12.0`, `UCX_LOG_LEVEL=info`).
 
 For complete raw tables, design rationale, trade-offs, and aborted-run notes, see **[docs/EXPERIMENTS_LOG_DEC2026.md](docs/EXPERIMENTS_LOG_DEC2026.md)**.
 
@@ -170,7 +171,9 @@ In **both** versions, **non-wire handoff overhead pushed TTFT past the `500 ms` 
 | **`1P → 1D PyNccl` V0 (`v0.8.5`)** | `882.4 ms` (`544 + 336`) | **`336.1 ms`** | `14.9 ms` | `0.48` (`tail=False`) | *(OOM @ `λ=3.0`)* |
 | **`1P → 1D NIXL` V1 (`v0.11.0`, default UCX)** | `7,281.6 ms` (`420 + 6,909`) | **`6,908.9 ms`** | **`13.6 ms`** | `0.00` (`tail=False`) | `1.12` (`tail`: `1.00` @ `λ=1.0`) |
 
-*Sensitivity takeaway:* At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. For **`L40S → RTX 3090`** at `(4096, 64)` tight SLO (25 Gbps), **non-wire handoff overhead must stay below `~100 ms`** (`< 50 ms` target; above `~180–200 ms`, `Aggregated` wins even at infinite bandwidth). (`MooncakeConnector` was not exposed in `vllm 0.11.0`.)
+*Sensitivity takeaway:* At nominal `25 Gbps`, wire time alone for `234.9 MB` (4k `Qwen2.5-7B` FP16 KV) is **`75.16 ms`**. For **`L40S → RTX 3090`** at `(4096, 64)` tight SLO (25 Gbps), **non-wire handoff overhead must stay below `~100 ms`** (`< 50 ms` target; above `~180–200 ms`, `Aggregated` wins even at infinite bandwidth). (`MooncakeConnector` is absent in both `v0.11.0` and `v0.12.0`.)
+
+**Step 3 connector transport gate (`v0.12.0`, `NIXL 0.8.0`, `UCX 1.20.0`, `2× A100 PCIe`, `$0.430`):** **FAIL (`≥100 ms`)** — [`step3_transport_gate_2x_a100_v012.json`](benchmarks/step3_transport_gate_2x_a100_v012.json). `UCX_LOG_LEVEL=info` captured the exact root cause: on a `PHB` / `can_p2p=False` host (`/dev/shm` = `47G`, raw host-staged copy = `10.92 GB/s`), `cuda_ipc,cuda_copy,sm` failed startup (`no peer failure handler`), while `cuda_ipc,cuda_copy,self,tcp` (`H50=874.8 ms`, `non-wire=854.0 ms`) and `cuda_copy,sm,tcp` (`H50=705.3 ms`, `non-wire=684.6 ms`) fell back to **`rma_am(tcp/eth0)` at `~278–329 MiB/s` (`~34×` slower than raw host-staged `cudaMemcpy`)**, even though NIXL post time itself was only **`4.6 ms`**. Same-version `Agg-2` V1 (`v0.12.0`) passed both `(4096, 64)` tight (`λ=2.0`: `480.4 ms / 27.4 ms`, `1.47 rps/$`) and `(8192, 64)` balanced (`λ=1.0`: `825.1 ms / 23.8 ms`, `0.57 rps/$`).
 
 ---
 

@@ -25,7 +25,8 @@ All numerical values below are extracted directly from the checked-in JSON artif
 | **Step 2 — `l40s_v012`** | `4d931d4` | 1× L40S 45GB (RO) | Pinned `vLLM 0.12.0` (`cu129`, `9216` ctx, `+8192`) | 33.7 min, destroyed (`67959263`) | `$0.412` | [`option_b_v012_l40s_qwen7b.json`](../benchmarks/option_b_v012_l40s_qwen7b.json) |
 | **Step 2 — `rtx3090_v012`** | `4d931d4` | 1× RTX 3090 24GB (CZ) | Pinned `vLLM 0.12.0` (`cu129`, `9216` ctx, `+8192`) | 36.4 min, destroyed (`67962278`) | `$0.147` | [`option_b_v012_rtx3090_qwen7b.json`](../benchmarks/option_b_v012_rtx3090_qwen7b.json) |
 | **Step 2 — 3 aborted pulls** | — | Slow Docker unpack hosts (`66356782`×2, `50556739`) | `vLLM 0.12.0` | All destroyed | `~$0.133` | Host exclusions added |
-| **Total Verified Cloud Spend** | — | — | — | **0 active instances** | **`~$2.64`** | — |
+| **Step 3 — Transport gate** | `cb6c954` | 2× A100-PCIE-40GB (`id=59949141`, EE, `PHB`, `can_p2p=False`) | Pinned `vLLM 0.12.0` (`NIXL 0.8.0` / `UCX 1.20.0`) | 20.1 min, destroyed (`68078395`) | `$0.430` | [`step3_transport_gate_2x_a100_v012.json`](../benchmarks/step3_transport_gate_2x_a100_v012.json) |
+| **Total Verified Cloud Spend** | — | — | — | **0 active instances** | **`~$3.07`** | — |
 
 ---
 
@@ -202,7 +203,26 @@ All three runs used the identical pinned digest **`vllm/vllm-openai@sha256:6766c
 
 ---
 
-## 7. Inventory of Scripts & Artifacts Created
+## 7. Step 3 — Connector Transport Gate (`2× A100-PCIE-40GB`, Pinned `vLLM 0.12.0`)
+
+Executed on offer `id=59949141` (`$1.286/hr`, Estonia, EE, `9.3 Gbps` pull, contract `68078395`, `20.1 min`, `$0.430`, destroyed). Using `UCX_LOG_LEVEL=info` to record exact transport selection from backend logs:
+
+* **Hardware & runtime diagnostics:** `GPU0 ↔ GPU1` topology = **`PHB`**, **`can_p2p_0_1: False`**, `/dev/shm` = `47G`, `nixl_ver: 0.8.0`, `UCX 1.20.0`. Measured raw `234.88 MB` (`4096 × 56 KiB`) GPU0→GPU1 copy = **`20.743 ms` (`11.32 GB/s`)** direct and **`21.510 ms` (`10.92 GB/s`)** host-staged. Connectors present in `v0.12.0`: `base`, `decode_bench_connector`, `lmcache_*`, `multi_connector`, `nixl_connector`, `offloading_connector`, `p2p`, `shared_storage_connector` (**no `MooncakeConnector`**).
+
+| Config | `L=4096 c=1` `H50` (`non-wire`) | `L=4096 c=4` `H50` | `L=8192 c=1` `H50` | NIXL `Avg xfer` / `post` (`224 MiB`) | Selected UCX Transport | Gate |
+|---|---:|---:|---:|---|---|---|
+| `UCX_TLS=cuda_ipc,cuda_copy,sm` | *(startup crash)* | — | — | `NIXL_ERR_BACKEND` | None (`no peer failure handler` / `no am bcopy`) | **FAIL** |
+| `UCX_TLS=cuda_ipc,cuda_copy,self,tcp` | `874.8 ms` (`854.0 ms`) | `2,695.2 ms` | `1,661.2 ms` | `805–808 ms` (`278 MiB/s`) / `5.3–9.1 ms` | `rma_am(tcp/eth0)`, `am(tcp/eth0 cuda_ipc/cuda)` | **FAIL** |
+| `UCX_TLS=cuda_copy,sm,tcp` | **`705.3 ms`** (`684.6 ms`) | `2,593.0 ms` | `1,504.4 ms` | **`680.4 ms` (`329 MiB/s`) / `4.6 ms`** | `rma_am(tcp/eth0)`, `am(tcp/eth0 cma/memory)` | **FAIL** |
+
+* **Root cause proved:** NIXL’s async **post time is only `4.6 ms`**, and `cuda_ipc` requires peer-failure-capable `tcp` in `UCX_TLS` to even start. On a `PHB` / `can_p2p=False` host, UCX cannot place `cuda_ipc` in `rma_am(...)` and silently falls back to **`rma_am(tcp/eth0)` at `~329 MiB/s` (`~2.7 Gbps`)** — **`~34×` slower** than raw host-staged `cudaMemcpy` (`10.92 GB/s`). Notice `TPOT p95` stayed flat at **`13.5–16.1 ms`** on every run.
+* **Same-version `Agg-2` V1 (`v0.12.0`, `$1.286/hr`) baseline:**
+  * `(4096, 64)` tight: `λ=0.5` (`389.7 ms / 17.9 ms`, `0.39 rps/$`), `λ=1.0` (`388.8 ms / 17.9 ms`, `0.63 rps/$`), **`λ=2.0` (`480.4 ms / 27.4 ms`, `tail=True`, `1.47 rps/$` tail / `1.36` req-SLO, `0` errors)**.
+  * `(8192, 64)` balanced: `λ=0.5` (`751.3 ms / 23.7 ms`, `0.49 rps/$`), **`λ=1.0` (`825.1 ms / 23.8 ms`, `tail=True`, `0.57 rps/$`, `0` errors)**.
+
+---
+
+## 8. Inventory of Scripts & Artifacts Created
 
 * **Model & Analyzer:** `hetero_policy/goodput_model.py`, `scripts/analyze_decision_boundary.py`, `tests/test_goodput_model.py`
 * **Cloud Profilers & Orchestrators:** `scripts/profile_single_gpu_vllm.py`, `scripts/run_option_b_vast.py`, `scripts/run_option_a_same_host_vllm.py`, `scripts/run_option_a_vast.py`, `scripts/run_option_a_v2_connectors.py`, `scripts/run_option_a_v2_vast.py`

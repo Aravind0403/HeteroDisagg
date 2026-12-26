@@ -149,8 +149,18 @@ The policy engine generates validated per-role sizing flags for **vLLM** and **S
   - **`(8192, 64)` balanced (`25 Gbps`, `150.3 ms` wire floor):** **`H:(5090 → 3090)`** narrowly wins at **`1.35 req/s/$`** (`1:2.18` scaled, `1:2` discrete `1.29`, `1:1` `0.83`) vs `D:(5090 → 5090)` (`1.26` scaled, `1:1` discrete `1.24`), **`+7.1%` scaled / `+3.6%` discrete** (`BE = 11.21 Gbps`; non-wire overhead ceiling `~185 ms`). Under `tight` (`TTFT ≤ 500 ms`), `(8192, 64)` is infeasible on all 3 GPUs (`~663 ms` pure prefill).
   - **FP8 sensitivity @ `(8192, 64)` balanced (`5090 → 3090`):** `1.95×` (`10 ms` codec) cuts BE from `11.21 → 5.93 Gbps` (`56 KB/tok`) and `25.62 → 13.54 Gbps` (`128 KB/tok`).
 
+### Step 3: Connector Transport Gate (`2× A100-PCIE-40GB`, Pinned `vLLM 0.12.0`, `UCX 1.20.0`)
+* **Hardware diagnostics (`$0.430`, `20.1 min`, destroyed):** `GPU0 ↔ GPU1` = `PHB` (**`can_p2p_0_1: False`**), `/dev/shm` = `47G` (not the bottleneck). Raw `234.88 MB` copy = `20.74 ms` (`11.32 GB/s`) direct and `21.51 ms` (`10.92 GB/s`) host-staged. `v0.12.0` ships `nixl_connector` (`0.8.0`) and `p2p`, **still no `MooncakeConnector`**.
+* **Gate result (`L=4096 c=1`, target `<50 ms` non-wire overhead):** **FAIL** on all 3 tested `NixlConnector` UCX configs:
+  - `UCX_TLS=cuda_ipc,cuda_copy,sm`: startup crash (`NIXL_ERR_BACKEND`) — UCX requires a peer-failure-capable active-message transport (`tcp`/RDMA).
+  - `UCX_TLS=cuda_ipc,cuda_copy,self,tcp`: `H50=874.8 ms` (`non-wire = 854.0 ms`), `Avg xfer=805–808 ms` (`278 MiB/s`), `Avg post=5.3–9.1 ms`, `L=8192` `H50=1,661.2 ms`.
+  - `UCX_TLS=cuda_copy,sm,tcp`: `H50=705.3 ms` (`non-wire = 684.6 ms`), `Avg xfer=680.4 ms` (`329 MiB/s`), `Avg post=4.6 ms`, `L=8192` `H50=1,504.4 ms`.
+* **Verified root cause from `UCX_LOG_LEVEL=info`:** `intra-node cfg#2 rma_am(tcp/eth0)` — because `can_p2p=False`, UCX could not use `cuda_ipc` for RMA and fell back to **software RMA over `tcp/eth0` (`~329 MiB/s`)**, **`~34×` slower** than raw host-staged `cudaMemcpy` (`10.92 GB/s`) on the same box. Posting overhead itself was only `4.6 ms`.
+* **Same-version `Agg-2` V1 (`v0.12.0`, `$1.286/hr`) baseline passed both SLOs:** `(4096, 64)` tight `λ=2.0`: `TTFT95=480.4 ms, TPOT95=27.4 ms` (`1.47 rps/$` tail / `1.36` req-SLO); `(8192, 64)` balanced `λ=1.0`: `TTFT95=825.1 ms, TPOT95=23.8 ms` (`0.57 rps/$`).
+* **Artifact:** [`step3_transport_gate_2x_a100_v012.json`](../benchmarks/step3_transport_gate_2x_a100_v012.json).
+
 ### Total Cloud Spend & Reproducibility
-* Total December 2026 Vast.ai spend (Option B `v0.8.5` + Option A v1/v2 + Step 2 `v0.12.0` + aborted pulls): **`~$2.64`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
+* Total December 2026 Vast.ai spend (Option B `v0.8.5` + Option A v1/v2 + Step 2 `v0.12.0` + Step 3 transport gate + aborted pulls): **`~$3.07`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
 
 ---
 
