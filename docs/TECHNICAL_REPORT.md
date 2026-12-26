@@ -118,7 +118,7 @@ The policy engine generates validated per-role sizing flags for **vLLM** and **S
 > For full raw tables, design choices, trade-offs, and aborted-run notes, see **[EXPERIMENTS_LOG_DEC2026.md](EXPERIMENTS_LOG_DEC2026.md)**.
 
 ### Automated Test Suite
-* **92 unit & integration tests** (`87` core/protocol/policy/adapter tests + `5` Option B goodput decision-boundary tests in `tests/test_goodput_model.py`).
+* **96 unit & integration tests** (`87` core/protocol/policy/adapter tests + `9` Option B goodput decision-boundary tests in `tests/test_goodput_model.py`).
 
 ### Earlier Protocol & Wire-Codec Validation (Steps 0–4B)
 * **Step 3 (2× RTX 4070, `Qwen2.5-0.5B-Instruct`):** Loopback TCP favored FP16 across all lengths (default policy 5/5 optimal). Under emulated 500 Mbps pacing, FP8 won at `S=1024` (`+25.73 ms`, `1.104×`); default CPU-calibrated policy scored 1/3 optimal (`AdaptiveCompressionPolicy.from_step3_rtx4070_tcp_profile()` matches 8/8 in-sample). Known anomaly: `S=64` FP8 diverged in free-running comparison (`cos=0.5177`).
@@ -161,6 +161,11 @@ The policy engine generates validated per-role sizing flags for **vLLM** and **S
 
 ### Total Cloud Spend & Reproducibility
 * Total December 2026 Vast.ai spend (Option B `v0.8.5` + Option A v1/v2 + Step 2 `v0.12.0` + Step 3 transport gate + aborted pulls): **`~$3.07`**, zero orphaned instances (`vastai show instances --raw` → `[]`).
+
+### Future Work (Deferred)
+* **Transport unlock:** evaluate `vLLM v0.12.0`'s `p2p` (`P2pNcclConnector`), a `can_p2p=True` / `NVLink` / `PIX` host, or **SGLang + Mooncake/RDMA** to hit `< 50 ms` non-wire handoff at `L=4096`.
+* **End-to-end heterogeneous win test:** run a balanced physical pool on a `≥ 25 Gbps` private fabric against **both** best `Aggregated` and best `Homo-Disagg` baselines under identical workload, SLO, pinned digest, and pricing snapshot.
+* **Cross-gen FP8 & broader hardware/model matrix:** validate `3090 → 4090` / `5090 → 3090` *with* FP8 compression enabled, debug the October `S=64` FP8 free-running divergence, and expand later to `H100 SXM`, `A100 SXM 80GB`, `14B/32B/70B` models, AMD ROCm, and Apple Silicon (`MLX` / `llama.cpp`).
 
 ---
 

@@ -225,15 +225,23 @@ Executed on offer `id=59949141` (`$1.286/hr`, Estonia, EE, `9.3 Gbps` pull, cont
 ## 8. Inventory of Scripts & Artifacts Created
 
 * **Model & Analyzer:** `hetero_policy/goodput_model.py`, `scripts/analyze_decision_boundary.py`, `tests/test_goodput_model.py`
-* **Cloud Profilers & Orchestrators:** `scripts/profile_single_gpu_vllm.py`, `scripts/run_option_b_vast.py`, `scripts/run_option_a_same_host_vllm.py`, `scripts/run_option_a_vast.py`, `scripts/run_option_a_v2_connectors.py`, `scripts/run_option_a_v2_vast.py`
-* **Profiles & Logs (`v0.8.5` & `v0.12.0`):** `benchmarks/option_b_{rtx3090,rtx4090,a100_40gb,l40s}_qwen7b.{json,vllm.log}`, `benchmarks/option_b_v012_{rtx3090,l40s,rtx5090}_qwen7b.{json,vllm.log}`, `benchmarks/option_a_2x_a100_qwen7b.json`, `benchmarks/option_a_summary.json`, `benchmarks/option_a_v2_2x_a100_qwen7b.json`, `benchmarks/optA_*.log`, `benchmarks/optAv2_*.log`
+* **Cloud Profilers & Orchestrators:** `scripts/profile_single_gpu_vllm.py`, `scripts/run_option_b_vast.py`, `scripts/run_option_a_same_host_vllm.py`, `scripts/run_option_a_vast.py`, `scripts/run_option_a_v2_connectors.py`, `scripts/run_option_a_v2_vast.py`, `scripts/run_step3_transport_gate.py`, `scripts/run_step3_vast.py`
+* **Profiles & Logs (`v0.8.5`, `v0.11.0`, `v0.12.0`):** `benchmarks/option_b_{rtx3090,rtx4090,a100_40gb,l40s}_qwen7b.{json,vllm.log}`, `benchmarks/option_b_v012_{rtx3090,l40s,rtx5090}_qwen7b.{json,vllm.log}`, `benchmarks/option_a_2x_a100_qwen7b.json`, `benchmarks/option_a_summary.json`, `benchmarks/option_a_v2_2x_a100_qwen7b.json`, `benchmarks/optA_*.log`, `benchmarks/optAv2_*.log`, `benchmarks/step3_transport_gate_2x_a100_v012.json`, `benchmarks/step3_*.log`
 * **Heatmaps & Boundary Reports:** `benchmarks/boundary_l40s_vs_{rtx3090,rtx4090,a100}_tight.{json,png}`, `benchmarks/boundary_l40s_vs_{rtx4090,a100}_balanced.{json,png}`, `benchmarks/boundary_v012_{rtx5090_vs_rtx3090,l40s_vs_rtx3090}_{tight,balanced}.{json,png}`, `benchmarks/boundary_v012_l40s_vs_rtx5090_tight.{json,png}`
 
 ---
 
-## 8. Next Staged Protocol
+## 9. Current Status & Future Work
 
-1. **Completed:** Single-version CUDA 12.9 `vLLM v0.12.0` refresh (`RTX 3090`, `L40S`, `RTX 5090`, `L=512..8192`). `H100 SXM` optional if live pricing drops from `$2.80–$3.40/hr`.
-2. **Step 3 — Connector transport gate:** test candidate transport settings (`UCX_TLS=cuda_ipc,cuda_copy,sm`, `--ipc=host`, or SGLang) and **verify the actual backend path** — target **`< 50 ms` non-wire overhead** (`< 100 ms` review gate) at `L=4096` (on top of `75.16 ms` wire floor @ 25 Gbps), then re-check the model at the real link rate.
-3. **Step 4 — End-to-end heterogeneous win test (`Option C`):** run the winning balanced physical pool (e.g., `1P:2D` **`5090 → 3090`** at `(8192, 64)` balanced, or `1P:4D` **`L40S → 3090`** / **`5090 → 3090`** if `3090 < $0.165/hr` at `(4096, 64)` tight) on a real private VPC / `≥ 25 Gbps` fabric (gated on `iperf3`) against **both** the best **Aggregated** and best **Homogeneous-Disaggregated** pools (`2:3` `5090→5090` / `1:1` `5090→5090`) under identical workload, SLO, arrival process, pinned software digest, and pricing snapshot.
-4. **Deferred:** `A100 SXM 80GB`, `A40`/`A10G`, larger models (`14B/32B/70B`), Apple Silicon, and AMD ROCm until the core heterogeneous win is empirically tested.
+> **Paused here (December 2026) — zero active cloud instances (`~$3.07` cumulative spend).** All data above is verified and checked in.
+
+**Completed:**
+1. Protocol tightening (`link_scope` enforced consistently, `1P:1D` vs continuous scaled cap/$ separated, `L=8192` headroom validated, within-version TPOT reported).
+2. Single-version pinned `vLLM v0.12.0` refresh (`RTX 3090`, `L40S`, `RTX 5090`, `L=512..8192`), 3-pair decision boundaries & heatmaps.
+3. Connector transport gate (`2× A100 PCIe`, `v0.12.0`, `NIXL 0.8.0`, `UCX 1.20.0`): **FAIL** (`684.6–854.0 ms` non-wire @ `L=4096`), root cause proved from `UCX_LOG_LEVEL=info` (`rma_am(tcp/eth0)` fallback at `~278–329 MiB/s` on `PHB` / `can_p2p=False` while NIXL post time is `4.6 ms` and raw host-staged `cudaMemcpy` is `10.92 GB/s`). *(Distinct from the October 2026 Step 3 FP8 controlled transfer study on `2× RTX 4070`.)*
+
+**Future Work (Deferred):**
+1. **Transport unlock (`Option 3B / 3C`):** test `vLLM v0.12.0`'s `p2p` (`P2pNcclConnector`), a `can_p2p=True` / `NVLink` / `PIX` host, or **SGLang + Mooncake/RDMA** to hit `< 50 ms` non-wire handoff overhead at `L=4096`.
+2. **End-to-end heterogeneous win test (`Step 4 / Option C`):** run a balanced physical pool (e.g., `1P:2D` `5090 → 3090` at `(8192, 64)` balanced, or `1P:4D` `L40S → 3090` / `5090 → 3090` at favorable `3090` pricing) on a real private VPC / `≥ 25 Gbps` fabric against **both** best **Aggregated** and best **Homo-Disagg** pools under identical workload, SLO, software digest, and pricing snapshot.
+3. **Cross-generation FP8 handoff:** test `RTX 3090 → RTX 4090` (or `5090 → 3090`) *with* FP8 wire compression enabled (so far Step 4B only tested uncompressed `float16`), and investigate/resolve the October `S=64` FP8 free-running divergence.
+4. **Hardware & model expansion:** `H100 SXM` (when live pricing fits budget), `A100 SXM 80GB`, `A40`/`A10G`, larger models (`14B/32B/70B`), AMD ROCm, and Apple Silicon (`MLX` / `llama.cpp`).
